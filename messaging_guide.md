@@ -13,6 +13,7 @@ whom to write, what to say and when still come only from the owner.
 - **Tables for comparisons and numbers.** Two or more items compared on two or more attributes, money by line, schedules, statuses: send a rich message with a table (`send_rich_message`, or `send_message` with `parse_mode='rich_markdown'`).
 - **Headings and lists for long answers.** A summary, a report or instructions with several steps: rich message with a heading, short paragraphs and a list or numbered list.
 - **Corrections in place.** Fix a mistake in an own message with `edit_message` / `edit_rich_message` instead of deleting and resending. Rich messages are edited in place too.
+- **One current version of a file in a chat.** After sending an updated version of a file (a document, table, image or other attachment), delete the earlier versions of the same file that the owner sent to that chat: `delete_messages` with `revoke=true` and a `request_id`. Delete only the owner's own messages, never other people's. The old versions are kept outside Telegram (locally, in the cloud or in a repository), so nothing is lost. (Owner's rule since 2026-11-30.)
 - **Reactions instead of empty replies.** When the owner only wants to acknowledge ("ok", "seen", "thanks"), use `set_reaction` instead of a text message.
 - **Links as text with a label** in rich messages (`[site name](https://...)`), not bare long URLs, unless the chat is plain.
 - **Voice messages in the owner's voice** only when the owner asks for a voice message.

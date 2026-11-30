@@ -35,7 +35,7 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 from instance import CONFIG, PRIVATE
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.17.2'
+SERVICE_VERSION = '1.17.3'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -246,6 +246,7 @@ async def mutate_once(request_id, payload, operation):
         database.close()
 
 
+from md_compat import normalize_markdown
 from rich import blocks_to_markdown, full_rich, input_rich, rich_kind, rich_record, send_rich
 
 
@@ -493,7 +494,8 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
     Telegram message, not assistant tasks. Scheduled IDs belong to scheduled history, not normal history.
     Optional topic_id (from list_topics; 1 = General) posts into that forum topic; a
     reply_to_message_id must then be in the same topic. The topic is read back and verified.
-    parse_mode: 'plain' (default), 'markdown' or 'html' (classic entities: bold, italic, code, links,
+    parse_mode: 'plain' (default), 'markdown' (**bold**, __italic__; single *x* / _x_ are
+    converted to them) or 'html' (classic entities: bold, italic, code, links,
     spoiler, quote); or 'rich_markdown' / 'rich_html' — Telegram's modern rich editor format, parsed
     by Telegram itself: tables (GFM | a | b | pipes or <table>), headings (#, <h1>), bullet and
     numbered lists, block quotes, code blocks, dividers, plus inline formatting. Use rich modes for
@@ -509,6 +511,8 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
         raise ValueError('Message must contain 1–4096 characters')
     specs = [] if kind else normalize_mentions(text, mentions)
     mode = None if kind else parse_mode_of(parse_mode, bool(specs))
+    if mode == 'md':
+        text = normalize_markdown(text)
     async with telegram() as client:
         entity, record = await checked_entity(client, chat_id, expected_chat)
         topic, reply_to = await prepare_topic_send(client, entity, chat_id, topic_id, reply_to_message_id)
@@ -684,6 +688,8 @@ async def edit_message(chat_id: int, expected_chat: str, message_id: int,
             raise ValueError('mentions are not supported with rich parse modes')
         return await edit_rich(chat_id, expected_chat, message_id, text, expected_text, kind, link_preview)
     mode = parse_mode_of(parse_mode, bool(mentions))
+    if mode == 'md':
+        text = normalize_markdown(text)
     source, text = text, plain_text_of(text, mode)
     async with telegram() as client:
         entity, record = await checked_entity(client, chat_id, expected_chat)

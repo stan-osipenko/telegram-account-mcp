@@ -15,6 +15,7 @@ whom to write, what to say and when still come only from the owner.
 - **Corrections in place.** Fix a mistake in an own message with `edit_message` / `edit_rich_message` instead of deleting and resending. Rich messages are edited in place too.
 - **One current version of a file in a chat.** After sending an updated version of a file (a document, table, image or other attachment), delete the earlier versions of the same file that the owner sent to that chat: `delete_messages` with `revoke=true` and a `request_id`. Delete only the owner's own messages, never other people's. The old versions are kept outside Telegram (locally, in the cloud or in a repository), so nothing is lost. (Owner's rule since 2026-11-30.)
 - **Reactions instead of empty replies.** When the owner only wants to acknowledge ("ok", "seen", "thanks"), use `set_reaction` instead of a text message.
+- **Classic markdown syntax** (`parse_mode='markdown'`, captions too): bold is `**text**`, italic is `__text__`, strikethrough `~~text~~`, code `` `text` ``. Single `*text*` / `_text_` are not Telegram markdown; the connector converts them since 1.17.3, but write the double form.
 - **Links as text with a label** in rich messages (`[site name](https://...)`), not bare long URLs, unless the chat is plain.
 - **Voice messages in the owner's voice** only when the owner asks for a voice message.
 - **Never** use a new feature that changes who can see something, costs money (Stars, gifts, paid media) or affects other people's accounts without the owner's explicit request.

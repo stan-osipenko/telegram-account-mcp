@@ -12,6 +12,7 @@ import uuid
 from mcp.server.fastmcp import Image
 from mcp.types import ToolAnnotations
 
+from md_compat import normalize_markdown
 from unread_mark import flag_unread
 
 MAX_FILE = 32 * 1024 * 1024
@@ -195,6 +196,8 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
         mode = {'plain': None, 'markdown': 'md', 'md': 'md', 'html': 'html'}.get((parse_mode or 'plain').lower(), False)
         if mode is False:
             raise ValueError("parse_mode must be 'plain', 'markdown' or 'html'")
+        if mode == 'md' and caption:
+            caption = normalize_markdown(caption)
         if len(caption) > 1024:
             raise ValueError('Caption must be at most 1024 characters')
         path, meta = store.verified(upload_id)

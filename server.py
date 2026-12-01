@@ -35,7 +35,7 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 from instance import CONFIG, PRIVATE
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.17.3'
+SERVICE_VERSION = '1.18.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -759,8 +759,9 @@ async def edit_rich_message(chat_id: int, expected_chat: str, message_id: int, e
     return {**result, 'markdown_source': markdown}
 
 
-from attachments import register_attachment_tools
-register_attachment_tools(mcp, PRIVATE, telegram, checked_entity, mutate_once, READ, WRITE)
+from attachments import create_upload_app, register_attachment_tools, upload_base_url
+UPLOAD_APP = create_upload_app(register_attachment_tools(
+    mcp, PRIVATE, telegram, checked_entity, mutate_once, READ, WRITE, upload_base_url(PRIVATE, CONFIG)))
 from attachments import UploadStore
 from url_upload import register_url_upload_tool
 register_url_upload_tool(mcp, PRIVATE, UploadStore(PRIVATE / 'uploads'), CONFIG,
@@ -806,6 +807,9 @@ if __name__ == '__main__':
         if scope['type'] == 'lifespan':
             async with lifespan(None):
                 await app(scope, receive, send)
+            return
+        if scope['type'] == 'http' and scope['path'].startswith('/upload/'):
+            await UPLOAD_APP(scope, receive, send)  # authorized by its single-use secret, not the bearer
             return
         if scope['type'] == 'http':
             headers = dict(scope['headers'])

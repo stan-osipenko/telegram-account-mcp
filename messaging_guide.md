@@ -17,6 +17,7 @@ whom to write, what to say and when still come only from the owner.
 - **Reactions instead of empty replies.** When the owner only wants to acknowledge ("ok", "seen", "thanks"), use `set_reaction` instead of a text message.
 - **Classic markdown syntax** (`parse_mode='markdown'`, captions too): bold is `**text**`, italic is `__text__`, strikethrough `~~text~~`, code `` `text` ``. Single `*text*` / `_text_` are not Telegram markdown; the connector converts them since 1.17.3, but write the double form.
 - **Links as text with a label** in rich messages (`[site name](https://...)`), not bare long URLs, unless the chat is plain.
+- **Files from a computer: upload with curl.** If you can run shell commands, send the bytes to the `upload_url` from `begin_attachment_upload` with its `upload_command` (`curl -T FILE URL`), then `send_file`. Do not paste base64 into `append_attachment_upload` unless you have no shell. Images meant to be seen (infographics, screenshots) go with `send_as='photo'`; documents and files to download with `send_as='document'`.
 - **Voice messages in the owner's voice** only when the owner asks for a voice message.
 - **Never** use a new feature that changes who can see something, costs money (Stars, gifts, paid media) or affects other people's accounts without the owner's explicit request.
 
@@ -24,5 +25,6 @@ whom to write, what to say and when still come only from the owner.
 
 New Telegram features the connector supports, newest first. Each entry: date, feature, how to use it, when it is a good default.
 
+- 2026-12-01 · **One-shot file upload URL** · `begin_attachment_upload` → `curl -T` → `send_file` · default for files from a computer.
 - 2026-11-28 · **Rich message editing** · `edit_rich_message` / `edit_message` rich modes · fix tables and reports in place.
 - 2026-11-27 · **Rich messages (Telegram editor format)** · `send_rich_message` / `parse_mode='rich_markdown'` · tables, headings, lists, quotes, code; default for structured content.

@@ -1,10 +1,17 @@
-"""Private file staging and Telegram media operations; no public file endpoints."""
+"""Private file staging and Telegram media operations.
+
+The only HTTP entry is a one-shot upload: begin_attachment_upload returns an upload_url carrying a
+single-use secret bound to that upload_id (15 minutes). A client with a shell sends the bytes with
+`curl -T file <upload_url>`, so the file never passes through the model's context. Size and SHA-256
+are checked as before; base64 append stays for clients without a shell."""
 import asyncio
 import base64
 import hashlib
+import hmac
 import json
 from pathlib import Path
 import re
+import secrets
 import shutil
 import time
 import uuid
@@ -20,11 +27,41 @@ MAX_CHUNK = 196608
 MAX_RESERVED = 256 * 1024 * 1024
 RETENTION = 7 * 86400
 UPLOAD_LOCK = asyncio.Lock()
+TOKEN_TTL = 15 * 60
+UPLOAD_PATH = re.compile(r'/upload/([0-9a-f]{32})/([A-Za-z0-9_-]{32,64})')
+
+
+class UploadRejected(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def upload_base_url(private, config):
+    """Public HTTPS base of this instance: public_url, else private/public-host, else the first
+    plain host in allowed_hosts. None when the instance has no public address."""
+    if config.get('public_url'):
+        return config['public_url'].rstrip('/')
+    try:
+        host = (Path(private) / 'public-host').read_text().strip()
+    except OSError:
+        host = ''
+    if not host:
+        host = next((h for h in config.get('allowed_hosts') or []
+                     if '*' not in h and ':' not in h and h != 'localhost'), '')
+    return f'https://{host}' if host else None
 
 
 class UploadStore:
-    def __init__(self, directory):
+    def __init__(self, directory, base_url=None):
         self.directory = Path(directory)
+        self.base_url = base_url
+
+    @staticmethod
+    def save(folder, meta):
+        temporary = folder / 'metadata.json.tmp'
+        temporary.write_text(json.dumps(meta))
+        temporary.replace(folder / 'metadata.json')
 
     def location(self, upload_id):
         if not re.fullmatch(r'[0-9a-f]{32}', upload_id):
@@ -64,10 +101,18 @@ class UploadStore:
         folder.mkdir(mode=0o700)
         meta = {'filename':filename, 'size':size, 'sha256':sha256, 'mime_type':mime_type,
                 'created_at':time.time()}
-        (folder / 'metadata.json').write_text(json.dumps(meta))
+        result = {'upload_id':upload_id, 'filename':filename, 'size':size, 'next_offset':0,
+                  'max_chunk_bytes':MAX_CHUNK, 'expires_in_seconds':RETENTION}
+        if self.base_url:
+            secret = secrets.token_urlsafe(32)
+            meta.update(put_token_sha256=hashlib.sha256(secret.encode()).hexdigest(),
+                        put_token_expires=time.time() + TOKEN_TTL, put_token_used=False)
+            url = f'{self.base_url}/upload/{upload_id}/{secret}'
+            result.update(upload_url=url, upload_url_expires_in_seconds=TOKEN_TTL,
+                          upload_command=f"curl -sS --fail-with-body -T '<path to {filename}>' '{url}'")
+        self.save(folder, meta)
         (folder / 'data').touch(mode=0o600)
-        return {'upload_id':upload_id, 'filename':filename, 'size':size, 'next_offset':0,
-                'max_chunk_bytes':MAX_CHUNK, 'expires_in_seconds':RETENTION}
+        return result
 
     def append(self, upload_id, offset, encoded):
         if offset < 0 or len(encoded) > (MAX_CHUNK+2)//3*4:
@@ -98,6 +143,51 @@ class UploadStore:
         return {'upload_id':upload_id, 'received_bytes':received, 'next_offset':received,
                 'ready_to_send':ready, 'sha256_verified':ready}
 
+    def claim_put(self, upload_id, secret):
+        """Burn the single-use token before any byte is read. Call under UPLOAD_LOCK."""
+        try:
+            folder, meta = self.metadata(upload_id)
+        except ValueError:
+            raise UploadRejected(403, 'Invalid upload token') from None
+        expected = meta.get('put_token_sha256')
+        if not expected or not hmac.compare_digest(expected, hashlib.sha256(secret.encode()).hexdigest()):
+            raise UploadRejected(403, 'Invalid upload token')
+        if meta.get('put_token_used'):
+            raise UploadRejected(410, 'This upload_url was already used; call begin_attachment_upload again')
+        if time.time() > meta['put_token_expires']:
+            raise UploadRejected(410, 'This upload_url has expired; call begin_attachment_upload again')
+        if (folder / 'data').stat().st_size:
+            raise UploadRejected(409, 'This upload already received bytes through append_attachment_upload')
+        meta['put_token_used'] = True
+        self.save(folder, meta)
+        return folder, meta
+
+    async def receive_put(self, upload_id, secret, body):
+        """Store the whole file from an async iterator of byte chunks; verify size and SHA-256."""
+        async with UPLOAD_LOCK:
+            folder, meta = self.claim_put(upload_id, secret)
+        part, digest, received = folder / 'data.part', hashlib.sha256(), 0
+        try:
+            with part.open('wb') as stream:
+                async for chunk in body:
+                    received += len(chunk)
+                    if received > meta['size']:
+                        raise UploadRejected(413, f"Body is larger than the declared size {meta['size']}; "
+                                                  'call begin_attachment_upload again')
+                    digest.update(chunk)
+                    stream.write(chunk)
+            if received != meta['size']:
+                raise UploadRejected(400, f"Received {received} bytes, declared {meta['size']}; "
+                                          'call begin_attachment_upload again')
+            if digest.hexdigest() != meta['sha256']:
+                raise UploadRejected(400, 'SHA-256 mismatch; call begin_attachment_upload with the correct hash')
+            part.chmod(0o600)
+            part.replace(folder / 'data')
+        finally:
+            part.unlink(missing_ok=True)
+        return {'upload_id':upload_id, 'received_bytes':received, 'ready_to_send':True,
+                'sha256_verified':True}
+
     def verified(self, upload_id):
         folder, meta = self.metadata(upload_id)
         path = folder / 'data'
@@ -106,10 +196,41 @@ class UploadStore:
         return path, meta
 
 
-def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_once, read, write):
+def create_upload_app(store):
+    """ASGI handler for PUT/POST /upload/<upload_id>/<secret>: the raw file is the request body.
+    Needs no connector credentials; the single-use secret is the authorization."""
+    async def app(scope, receive, send):
+        async def reply(status, payload):
+            body = json.dumps(payload, ensure_ascii=False).encode()
+            await send({'type':'http.response.start', 'status':status,
+                        'headers':[(b'content-type', b'application/json; charset=utf-8'),
+                                   (b'cache-control', b'no-store'), (b'content-length', str(len(body)).encode())]})
+            await send({'type':'http.response.body', 'body':body})
+        match = UPLOAD_PATH.fullmatch(scope.get('path', ''))
+        if not match:
+            return await reply(404, {'error':'Not found'})
+        if scope.get('method') not in ('PUT', 'POST'):
+            return await reply(405, {'error':'Use PUT (curl -T file URL)'})
+        async def body():
+            while True:
+                message = await receive()
+                if message['type'] == 'http.disconnect':
+                    raise UploadRejected(400, 'Client disconnected')
+                if message.get('body'):
+                    yield message['body']
+                if not message.get('more_body'):
+                    return
+        try:
+            return await reply(200, await store.receive_put(match[1], match[2], body()))
+        except UploadRejected as error:
+            return await reply(error.status, {'error':str(error)})
+    return app
+
+
+def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_once, read, write, upload_base=None):
     from admin_tools import require_message_chat
     from topics import prepare_topic_send, verify_topic
-    store = UploadStore(private / 'uploads')
+    store = UploadStore(private / 'uploads', upload_base)
     stage = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 
     @mcp.tool(annotations=read)
@@ -164,7 +285,12 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
     async def begin_attachment_upload(filename: str, size: int, sha256: str,
                                       mime_type: str = 'application/octet-stream') -> dict:
         """Prepare a private VPS upload for a NEW file, 1–32 MiB. No Telegram message is sent.
-        Pass raw-byte size and lowercase SHA-256, then append base64 chunks sequentially.
+        Pass raw-byte size and lowercase SHA-256 (shell: `shasum -a 256 FILE`, `stat -f%z FILE` on
+        macOS / `stat -c%s FILE` on Linux).
+        If you can run shell commands, send the bytes with the returned upload_command
+        (`curl -T FILE upload_url`): one request, the file never enters your context. The URL works
+        once, for 15 minutes, for this upload only. Then call send_file with the upload_id.
+        Without a shell, append base64 chunks with append_attachment_upload instead.
         For a file already in Telegram use forward_messages instead of downloading and uploading it."""
         async with UPLOAD_LOCK:
             return store.begin(filename, size, sha256, mime_type)
@@ -245,3 +371,5 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
             if mode:
                 payload += ['format', mode]
             return await mutate_once(request_id, payload, send)
+
+    return store

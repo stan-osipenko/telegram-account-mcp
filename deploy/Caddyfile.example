@@ -21,6 +21,26 @@ tg.example.com {
             }
         }
     }
+    # One-shot file uploads (begin_attachment_upload → curl -T): straight to the backend,
+    # authorized by the single-use secret in the path.
+    @upload path /upload/*
+    handle @upload {
+        route {
+            request_body {
+                max_size 34603008
+                read_timeout 300s
+                write_timeout 300s
+            }
+            reverse_proxy 127.0.0.1:18765 {
+                transport http {
+                    dial_timeout 5s
+                    response_header_timeout 300s
+                    read_timeout 300s
+                    write_timeout 300s
+                }
+            }
+        }
+    }
     handle {
         respond 404
     }

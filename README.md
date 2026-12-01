@@ -9,7 +9,7 @@ It is built for daily, real use by one owner. Safety checks are part of each too
 | Area | Tools |
 |---|---|
 | Reading | `list_chats`, `get_chat`, `read_messages`, `search_messages`, `get_message`, `get_chat_members`, `search_people`, `get_message_readers`, `list_topics` |
-| Files | `read_attachment`, `view_attachment` (native image content), `forward_messages`, `begin_attachment_upload` → `append_attachment_upload` → `send_file` (also `as_voice=true` for voice messages); `upload_attachment_from_url` lets the VPS download a file from an allowlisted HTTPS link (ElevenLabs by default, more via `url_upload_hosts` in `instance.json`), optionally `convert="voice"` → OGG/Opus |
+| Files | `read_attachment`, `view_attachment` (native image content), `forward_messages`, `begin_attachment_upload` → `curl -T file upload_url` (one-shot URL, 15 min; clients without a shell use base64 `append_attachment_upload`) → `send_file` (also `as_voice=true` for voice messages); `upload_attachment_from_url` lets the VPS download a file from an allowlisted HTTPS link (ElevenLabs by default, more via `url_upload_hosts` in `instance.json`), optionally `convert="voice"` → OGG/Opus |
 | Writing | `send_message` (scheduled sends, mentions without usernames, forum topics, `parse_mode` plain/markdown/html, and `rich_markdown`/`rich_html` for Telegram rich messages with tables, headings, lists, quotes and code blocks), `send_rich_message` (the same from JSON blocks: heading, paragraph, table, list, quote, code, divider; optional plain-text fallback), `edit_message` (also `rich_markdown`/`rich_html`: turns a message into a rich one or rewrites a rich one in place), `edit_rich_message` (the same from JSON blocks, same message ID, no new notification), `delete_messages`, `set_reaction`, `pin_message` |
 | Dialog state | `mark_chat_unread`, `mark_read`. Reads never mark anything as read |
 | Administration | `create_chat` (also forums), `create_topic`, `add_chat_members`, `remove_chat_member`, `create_invite_link`, `edit_chat_info`, `join_chat`, `set_chat_photo`, `delete_chat_photo`, `set_bot_photo` |
@@ -27,6 +27,16 @@ ChatGPT and Claude remember a connector's tool list when it is connected or refr
 - `call_tool(name, arguments)` — runs any tool.
 
 A gateway call goes through the same registered tool as a direct call, with the same validation, chat resolution, `expected_chat`, `request_id` and quotas. Refresh is still useful once in a while so that new tools also appear as first-class tools, but nothing waits for it.
+
+### Sending files from a computer
+
+`begin_attachment_upload` returns `upload_url` and a ready `upload_command`. An assistant that can run shell commands uploads the file in one request, so the bytes never pass through the model:
+
+```bash
+curl -sS --fail-with-body -T card.png 'https://tg.example.com/upload/<upload_id>/<secret>'
+```
+
+Then `send_file(upload_id=..., send_as='photo' | 'document')`. The URL works once, for 15 minutes, for that upload only, and needs no connector credentials. The server checks the declared size and SHA-256 and counts the file against the same upload quota. The reverse proxy must pass `/upload/*` to the backend with a body limit of at least 32 MiB (see `deploy/Caddyfile.example`). `upload_url` is built from `public_url`, `private/public-host` or the first host in `allowed_hosts`; without any of them only the base64 path is offered.
 
 ### Keeping up with Telegram
 

@@ -14,6 +14,7 @@ whom to write, what to say and when still come only from the owner.
 - **Headings and lists for long answers.** A summary, a report or instructions with several steps: rich message with a heading, short paragraphs and a list or numbered list.
 - **Corrections in place.** Fix a mistake in an own message with `edit_message` / `edit_rich_message` instead of deleting and resending. Rich messages are edited in place too.
 - **One current version of a file in a chat.** After sending an updated version of a file (a document, table, image or other attachment), delete the earlier versions of the same file that the owner sent to that chat: `delete_messages` with `revoke=true` and a `request_id`. Delete only the owner's own messages, never other people's. The old versions are kept outside Telegram (locally, in the cloud or in a repository), so nothing is lost. (Owner's rule since 2026-11-30.)
+- **References to other messages: a link, a date and an author, never a bare number.** When a message points to a message in another chat, give a clickable link labelled with what it is, when and who: `[фото Руслана 03.12 в 10:51](https://t.me/c/1234567890/45)`. Take the link from the `link` field of `read_messages` / `get_message` (supergroups and channels: `t.me/c/<id without -100>/<message_id>`, public ones `t.me/<username>/<message_id>`), the author from `sender_name`, the time from `date` in the owner's time zone. Private chats and basic groups have no message links: write the date, time and author instead («сообщение Руслана 03.12 в 10:51»). Mentions and links can go in one message: `parse_mode='markdown'` with `mentions` whose ranges count in the visible text. (Owner's rule since 2026-12-03.)
 - **Reactions instead of empty replies.** When the owner only wants to acknowledge ("ok", "seen", "thanks"), use `set_reaction` instead of a text message.
 - **Classic markdown syntax** (`parse_mode='markdown'`, captions too): bold is `**text**`, italic is `__text__`, strikethrough `~~text~~`, code `` `text` ``. Single `*text*` / `_text_` are not Telegram markdown; the connector converts them since 1.17.3, but write the double form.
 - **Links as text with a label** in rich messages (`[site name](https://...)`), not bare long URLs, unless the chat is plain.
@@ -25,6 +26,7 @@ whom to write, what to say and when still come only from the owner.
 
 New Telegram features the connector supports, newest first. Each entry: date, feature, how to use it, when it is a good default.
 
+- 2026-12-03 · **Mentions with formatting, message links** · `mentions` + `parse_mode='markdown'/'html'`; `link`, `sender_name` in message records · mention people and link sources in one message.
 - 2026-12-01 · **One-shot file upload URL** · `begin_attachment_upload` → `curl -T` → `send_file` · default for files from a computer.
 - 2026-11-28 · **Rich message editing** · `edit_rich_message` / `edit_message` rich modes · fix tables and reports in place.
 - 2026-11-27 · **Rich messages (Telegram editor format)** · `send_rich_message` / `parse_mode='rich_markdown'` · tables, headings, lists, quotes, code; default for structured content.

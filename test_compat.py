@@ -77,8 +77,7 @@ class CompatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(server.parse_mode_of('HTML'), 'html')
         with self.assertRaises(ValueError):
             server.parse_mode_of('rtf')
-        with self.assertRaisesRegex(ValueError, 'mentions'):
-            server.parse_mode_of('markdown', mentions_used=True)
+        self.assertEqual(server.parse_mode_of('markdown', mentions_used=True), 'md')
         self.assertEqual(server.plain_text_of('**жирный** текст', 'md'), 'жирный текст')
         self.assertEqual(server.plain_text_of('<b>a</b> b', 'html'), 'a b')
 

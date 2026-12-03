@@ -51,16 +51,18 @@ class Fake:
     async def send_message(self, entity, text, **kwargs):
         self.sent += 1
         self.last_kwargs = kwargs
+        self.last_entities = kwargs.get('formatting_entities', [])
         specs = [{'offset': e.offset, 'length': e.length, 'user_id': e.user_id.user_id}
-                 for e in kwargs.get('formatting_entities', [])]
+                 for e in self.last_entities if isinstance(e, types.InputMessageEntityMentionName)]
         self.current = message(text, [] if self.drop_entities else specs)
         if self.cross_chat: self.current.chat_id = 999
         return self.current
     async def edit_message(self, entity, mid, text, **kwargs):
         self.edits += 1
         self.last_kwargs = kwargs
+        self.last_entities = kwargs.get('formatting_entities', [])
         specs = [{'offset': e.offset, 'length': e.length, 'user_id': e.user_id.user_id}
-                 for e in kwargs.get('formatting_entities', [])]
+                 for e in self.last_entities if isinstance(e, types.InputMessageEntityMentionName)]
         old = self.current
         self.current = message(text, [] if self.drop_entities else specs)
         self.current.media, self.current.file, self.current.document = old.media, old.file, old.document
@@ -169,6 +171,33 @@ class MentionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'different message'):
             await server.send_message(CHAT, 'Isolated', TEXT, 'mention-send-test', mentions=[])
         self.assertEqual(self.fake.sent, 1)
+
+    async def test_mentions_combine_with_markdown_links(self):
+        source = '**Итог:** Анна, см. [фото 03.12 в 10:51](https://t.me/c/123/45)'
+        visible = 'Итог: Анна, см. фото 03.12 в 10:51'
+        spec = {**MENTION, 'offset': 6, 'length': 4}
+        result = await server.send_message(CHAT, 'Isolated', source, 'mention-md-send', parse_mode='markdown',
+                                           mentions=[spec])
+        self.assertTrue(result['mentions_verified'])
+        self.assertEqual(self.fake.current.message, visible)
+        self.assertIsNone(self.fake.last_kwargs['parse_mode'])
+        kinds = {type(e).__name__ for e in self.fake.last_entities}
+        self.assertEqual(kinds, {'MessageEntityBold', 'MessageEntityTextUrl', 'InputMessageEntityMentionName'})
+        link = next(e for e in self.fake.last_entities if isinstance(e, types.MessageEntityTextUrl))
+        self.assertEqual((visible[link.offset:link.offset + link.length], link.url),
+                         ('фото 03.12 в 10:51', 'https://t.me/c/123/45'))
+        with self.assertRaises(ValueError):  # Ranges count in the visible text, not the source.
+            await server.send_message(CHAT, 'Isolated', source, 'mention-md-bad', parse_mode='markdown',
+                                      mentions=[{**MENTION, 'offset': 60, 'length': 4}])
+
+    async def test_edit_combines_mentions_with_html(self):
+        self.fake.current = message('old')
+        result = await server.edit_message(CHAT, 'Isolated', 20, '<b>Анна</b>, <a href="https://t.me/c/1/2">тут</a>',
+                                           'old', mentions=[{**MENTION, 'offset': 0, 'length': 4}], parse_mode='html')
+        self.assertTrue(result['mentions_verified'])
+        self.assertEqual(self.fake.current.message, 'Анна, тут')
+        self.assertEqual({type(e).__name__ for e in self.fake.last_entities},
+                         {'MessageEntityBold', 'MessageEntityTextUrl', 'InputMessageEntityMentionName'})
 
     async def test_plain_send_receipt_remains_compatible_with_omitted_or_empty_mentions(self):
         await server.send_message(CHAT, 'Isolated', 'plain', 'plain-send-test')

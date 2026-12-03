@@ -35,7 +35,7 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 from instance import CONFIG, PRIVATE
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.18.0'
+SERVICE_VERSION = '1.19.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -192,8 +192,12 @@ def chat_record(entity):
 def message_record(message):
     if not message:
         return None
+    sender = getattr(message, 'sender', None)
     return {'id': message.id, 'chat_id': message.chat_id, 'date': message.date.isoformat(),
-            'sender_id': message.sender_id, 'outgoing': message.out, 'text': message.message or '',
+            'link': message_link(message),
+            'sender_id': message.sender_id,
+            'sender_name': utils.get_display_name(sender) if isinstance(sender, (types.User, types.Channel, types.Chat)) else None,
+            'outgoing': message.out, 'text': message.message or '',
             'entities': entity_records(message),
             'reply_to_id': message.reply_to_msg_id,
             'topic_id': message_topic_id(message),
@@ -254,13 +258,35 @@ PARSE_MODES = {'plain': None, 'markdown': 'md', 'md': 'md', 'html': 'html'}
 
 
 def parse_mode_of(parse_mode, mentions_used=False):
-    """'plain' (default), 'markdown' or 'html'. Named mentions need plain text with explicit ranges."""
+    """'plain' (default), 'markdown' or 'html'. Mentions combine with any of them: their ranges
+    refer to the text after formatting is parsed."""
     key = (parse_mode or 'plain').lower()
     if key not in PARSE_MODES:
         raise ValueError("parse_mode must be 'plain', 'markdown' or 'html' (rich_markdown/rich_html: send_message and edit_message only)")
-    if PARSE_MODES[key] and mentions_used:
-        raise ValueError("mentions require parse_mode='plain' (ranges refer to the literal text)")
     return PARSE_MODES[key]
+
+
+def parse_formatted(text, mode):
+    """(stored plain text, formatting entities) that Telegram gets for markdown/html source."""
+    if not mode:
+        return text, []
+    from telethon.extensions import html, markdown
+    plain, entities = (markdown if mode == 'md' else html).parse(text)
+    return plain, [e for e in entities if e.length]
+
+
+def message_link(message):
+    """t.me link to a message in a supergroup or channel; None for private chats and basic groups."""
+    chat = getattr(message, 'chat', None)
+    username = getattr(chat, 'username', None) if isinstance(chat, types.Channel) else None
+    if username:
+        return f'https://t.me/{username}/{message.id}'
+    chat_id = getattr(message, 'chat_id', None)
+    if isinstance(chat_id, int) and str(chat_id).startswith('-100'):
+        topic = message_topic_id(message)
+        middle = f'{topic}/' if isinstance(topic, int) and topic > 1 and topic != message.id else ''
+        return f'https://t.me/c/{str(chat_id)[4:]}/{middle}{message.id}'
+    return None
 
 
 def plain_text_of(text, mode):
@@ -490,6 +516,8 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
     get_chat_members; ranges use UTF-16 code units (an emoji outside the BMP counts as two).
     Usernames/phones are not required. Each target's identity and group membership are checked.
     Mention entities are read back and verified. Omitted/empty mentions retains plain-text behavior.
+    Mentions combine with parse_mode 'markdown'/'html' (e.g. a mention plus a [labelled link](url)
+    in one message): then ranges count in the text AFTER formatting is removed, i.e. what readers see.
     Optional schedule_at is ISO 8601 WITH timezone, 30 seconds–365 days ahead. It schedules one
     Telegram message, not assistant tasks. Scheduled IDs belong to scheduled history, not normal history.
     Optional topic_id (from list_topics; 1 = General) posts into that forum topic; a
@@ -509,10 +537,11 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
         input_rich(text, kind)  # validates length before any network call
     elif not text.strip() or len(text) > 4096:
         raise ValueError('Message must contain 1–4096 characters')
-    specs = [] if kind else normalize_mentions(text, mentions)
-    mode = None if kind else parse_mode_of(parse_mode, bool(specs))
+    mode = None if kind else parse_mode_of(parse_mode)
     if mode == 'md':
         text = normalize_markdown(text)
+    plain, parsed = parse_formatted(text, mode)
+    specs = [] if kind else normalize_mentions(plain, mentions)
     async with telegram() as client:
         entity, record = await checked_entity(client, chat_id, expected_chat)
         topic, reply_to = await prepare_topic_send(client, entity, chat_id, topic_id, reply_to_message_id)
@@ -533,11 +562,15 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
                     fallback = error.__class__.__name__
                     message = await client.send_message(entity, text, parse_mode=None, link_preview=link_preview,
                                                         reply_to=reply_to, **({'schedule': when} if when else {}))
+            elif specs:
+                # Mentions with markdown/html: send the parsed text with both entity sets.
+                combined = sorted(parsed + formatting, key=lambda e: (e.offset, -e.length))
+                message = await client.send_message(entity, plain, parse_mode=None, link_preview=link_preview,
+                                                    reply_to=reply_to, formatting_entities=combined,
+                                                    **({'schedule': when} if when else {}))
             else:
                 message = await client.send_message(entity, text, parse_mode=mode, link_preview=link_preview,
-                                                    reply_to=reply_to,
-                                                    **({'formatting_entities': formatting} if specs else {}),
-                                                    **({'schedule': when} if when else {}))
+                                                    reply_to=reply_to, **({'schedule': when} if when else {}))
             verification = {}
             if fallback:
                 verification['rich_fallback'] = {'reason': fallback, 'sent_as': 'plain'}
@@ -555,7 +588,7 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
                 else:
                     confirmed = await client.get_messages(entity, ids=message.id)
                 require_message_chat(confirmed, chat_id)
-                verification = {'mentions_verified': True, 'entities': verify_mentions(confirmed, text, specs)}
+                verification = {'mentions_verified': True, 'entities': verify_mentions(confirmed, plain, specs)}
             if topic:
                 await verify_topic(client, entity, chat_id, message.id, topic_id, scheduled=bool(when))
                 verification['topic'] = {**topic, 'verified': True}
@@ -677,7 +710,8 @@ async def edit_message(chat_id: int, expected_chat: str, message_id: int,
     Other existing formatting is replaced by plain text. Maximum 4096 characters
     for text, 1024 for a file caption; empty text is allowed only to remove a caption.
     parse_mode: 'plain' (default), 'markdown' or 'html'; then text is the formatted source and the
-    stored plain text is verified. link_preview: keep the current preview state when omitted.
+    stored plain text is verified; mentions combine with it (ranges count in the visible text).
+    link_preview: keep the current preview state when omitted.
     parse_mode 'rich_markdown' / 'rich_html' replaces the message with a rich one (tables, headings,
     lists), also for a message that was rich already. For a rich message expected_text is the
     rich.markdown that get_message returns; for a plain one its text. No mentions in rich mode."""
@@ -687,10 +721,11 @@ async def edit_message(chat_id: int, expected_chat: str, message_id: int,
         if mentions:
             raise ValueError('mentions are not supported with rich parse modes')
         return await edit_rich(chat_id, expected_chat, message_id, text, expected_text, kind, link_preview)
-    mode = parse_mode_of(parse_mode, bool(mentions))
+    mode = parse_mode_of(parse_mode)
     if mode == 'md':
         text = normalize_markdown(text)
-    source, text = text, plain_text_of(text, mode)
+    source = text
+    text, parsed = parse_formatted(source, mode)
     async with telegram() as client:
         entity, record = await checked_entity(client, chat_id, expected_chat)
         before = await client.get_messages(entity, ids=message_id)
@@ -707,8 +742,6 @@ async def edit_message(chat_id: int, expected_chat: str, message_id: int,
             raise ValueError(f'Text is empty or exceeds the {maximum}-character limit')
         specs = (preserve_mentions(before.message or '', text, before) if mentions is None
                  else normalize_mentions(text, mentions))
-        if mode and specs:
-            raise ValueError("This message has named mentions; edit it with parse_mode='plain'")
         if mentions is None and (before.message or '') == text:
             verify_edit_retry(PRIVATE, chat_id, message_id, text, expected_text, mention_records(before))
         if (before.message or '') == text and mention_signature(mention_records(before)) == mention_signature(specs):
@@ -726,11 +759,12 @@ async def edit_message(chat_id: int, expected_chat: str, message_id: int,
             remember_edit(PRIVATE, chat_id, message_id, text, expected_text, specs)
         try:
             preview = bool(before.web_preview) if link_preview is None else link_preview
-            if mode:
+            if mode and not specs:
                 await client.edit_message(entity, message_id, source, parse_mode=mode, link_preview=preview)
             else:
+                combined = sorted(parsed + formatting, key=lambda e: (e.offset, -e.length))
                 await client.edit_message(entity, message_id, text, parse_mode=None,
-                                          formatting_entities=formatting, link_preview=preview)
+                                          formatting_entities=combined, link_preview=preview)
         except MessageNotModifiedError:
             pass  # Another request may already have applied the same desired text; verify below.
         except MessageAuthorRequiredError:

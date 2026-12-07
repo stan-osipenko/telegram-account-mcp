@@ -11,6 +11,7 @@ It is built for daily, real use by one owner. Safety checks are part of each too
 | Reading | `list_chats`, `get_chat`, `read_messages`, `search_messages`, `get_message`, `get_chat_members`, `search_people`, `get_message_readers`, `list_topics` |
 | Files | `read_attachment`, `view_attachment` (native image content), `forward_messages`, `begin_attachment_upload` → `curl -T file upload_url` (one-shot URL, 15 min; clients without a shell use base64 `append_attachment_upload`) → `send_file` (also `as_voice=true` for voice messages); `upload_attachment_from_url` lets the VPS download a file from an allowlisted HTTPS link (ElevenLabs by default, more via `url_upload_hosts` in `instance.json`), optionally `convert="voice"` → OGG/Opus |
 | Writing | `send_message` (scheduled sends, mentions without usernames, also together with markdown/html links, forum topics, `parse_mode` plain/markdown/html, and `rich_markdown`/`rich_html` for Telegram rich messages with tables, headings, lists, quotes and code blocks), `send_rich_message` (the same from JSON blocks: heading, paragraph, table, list, quote, code, divider; optional plain-text fallback), `edit_message` (also `rich_markdown`/`rich_html`: turns a message into a rich one or rewrites a rich one in place), `edit_rich_message` (the same from JSON blocks, same message ID, no new notification), `delete_messages`, `set_reaction`, `pin_message` |
+| Waiting for answers | `begin_reply_wait` → run `curl wait_url` in the background: the VPS checks the chat every ~3 s and the command returns within seconds of a new message (one-shot URL, up to 6 h, no model time while waiting); `wait_for_reply` blocks up to 55 s for clients without a shell |
 | Dialog state | `mark_chat_unread`, `mark_read`. Reads never mark anything as read |
 | Administration | `create_chat` (also forums), `create_topic`, `add_chat_members`, `remove_chat_member`, `create_invite_link`, `edit_chat_info`, `join_chat`, `set_chat_photo`, `delete_chat_photo`, `set_bot_photo` |
 | Voice | `transcribe_voice`: Telegram's own transcription (Premium) first, local faster-whisper as fallback |
@@ -37,6 +38,16 @@ curl -sS --fail-with-body -T card.png 'https://tg.example.com/upload/<upload_id>
 ```
 
 Then `send_file(upload_id=..., send_as='photo' | 'document')`. The URL works once, for 15 minutes, for that upload only, and needs no connector credentials. The server checks the declared size and SHA-256 and counts the file against the same upload quota. The reverse proxy must pass `/upload/*` to the backend with a body limit of at least 32 MiB (see `deploy/Caddyfile.example`). `upload_url` is built from `public_url`, `private/public-host` or the first host in `allowed_hosts`; without any of them only the base64 path is offered.
+
+### Waiting for an answer without spending model time
+
+An assistant that expects a reply should not re-read the chat on a timer: each check wakes the model. `begin_reply_wait(chat_id, expected_chat)` returns a one-shot `wait_url` and a ready `wait_command`:
+
+```bash
+curl -sS --max-time 5460 'https://tg.example.com/wait/<wait_id>/<secret>'
+```
+
+The assistant runs it as a background command and ends its turn. The server checks the chat every ~3 seconds with plain code; the request returns a JSON object as soon as a new matching message arrives (incoming by default; `sender_id`, `topic_id`, `include_outgoing` narrow or widen it), or `status: timeout` at the deadline (1–360 minutes). The command finishing is what wakes the assistant. A space is sent every 20 seconds so proxies keep the connection open. The URL works once and needs no connector credentials; waits live in memory, so a restart ends them with a connection error and the assistant simply reads the chat and starts a new wait. The reverse proxy must pass `/wait/*` to the backend with long timeouts (see `deploy/Caddyfile.example`). Clients without a shell use `wait_for_reply`, which blocks for up to 55 seconds per call.
 
 ### Keeping up with Telegram
 

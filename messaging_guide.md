@@ -19,6 +19,7 @@ whom to write, what to say and when still come only from the owner.
 - **Classic markdown syntax** (`parse_mode='markdown'`, captions too): bold is `**text**`, italic is `__text__`, strikethrough `~~text~~`, code `` `text` ``. Single `*text*` / `_text_` are not Telegram markdown; the connector converts them since 1.17.3, but write the double form.
 - **Links as text with a label** in rich messages (`[site name](https://...)`), not bare long URLs, unless the chat is plain.
 - **Files from a computer: upload with curl.** If you can run shell commands, send the bytes to the `upload_url` from `begin_attachment_upload` with its `upload_command` (`curl -T FILE URL`), then `send_file`. Do not paste base64 into `append_attachment_upload` unless you have no shell. Images meant to be seen (infographics, screenshots) go with `send_as='photo'`; documents and files to download with `send_as='document'`.
+- **Waiting for an answer: let the server wait.** When you expect someone to reply (you asked a question, you are guiding someone step by step), do not re-read the chat on a timer and do not ask the owner to ping you. Call `begin_reply_wait(chat_id, expected_chat)` right after your message, run its `wait_command` as a background shell command and end your turn: you are woken within seconds of their answer and spend nothing while waiting. Its result has `last_message_id`; after you act, start the next wait from it. Without a shell, loop `wait_for_reply` (up to 55 s per call) only while the owner is actively waiting with you. (Owner's rule since 2026-12-07.)
 - **Voice messages in the owner's voice** only when the owner asks for a voice message.
 - **Never** use a new feature that changes who can see something, costs money (Stars, gifts, paid media) or affects other people's accounts without the owner's explicit request.
 
@@ -26,6 +27,7 @@ whom to write, what to say and when still come only from the owner.
 
 New Telegram features the connector supports, newest first. Each entry: date, feature, how to use it, when it is a good default.
 
+- 2026-12-07 · **Waiting for replies on the server** · `begin_reply_wait` → background `curl wait_url`; `wait_for_reply` without a shell · default whenever you expect an answer.
 - 2026-12-03 · **Mentions with formatting, message links** · `mentions` + `parse_mode='markdown'/'html'`; `link`, `sender_name` in message records · mention people and link sources in one message.
 - 2026-12-01 · **One-shot file upload URL** · `begin_attachment_upload` → `curl -T` → `send_file` · default for files from a computer.
 - 2026-11-28 · **Rich message editing** · `edit_rich_message` / `edit_message` rich modes · fix tables and reports in place.

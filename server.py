@@ -35,7 +35,7 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 from instance import CONFIG, PRIVATE
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.19.0'
+SERVICE_VERSION = '1.20.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -797,6 +797,9 @@ from attachments import create_upload_app, register_attachment_tools, upload_bas
 UPLOAD_APP = create_upload_app(register_attachment_tools(
     mcp, PRIVATE, telegram, checked_entity, mutate_once, READ, WRITE, upload_base_url(PRIVATE, CONFIG)))
 from attachments import UploadStore
+from reply_wait import register_reply_wait_tools
+begin_reply_wait, wait_for_reply, WAIT_APP = register_reply_wait_tools(
+    mcp, telegram, checked_entity, message_record, message_topic_id, READ, upload_base_url(PRIVATE, CONFIG))
 from url_upload import register_url_upload_tool
 register_url_upload_tool(mcp, PRIVATE, UploadStore(PRIVATE / 'uploads'), CONFIG,
                          ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -844,6 +847,9 @@ if __name__ == '__main__':
             return
         if scope['type'] == 'http' and scope['path'].startswith('/upload/'):
             await UPLOAD_APP(scope, receive, send)  # authorized by its single-use secret, not the bearer
+            return
+        if scope['type'] == 'http' and scope['path'].startswith('/wait/'):
+            await WAIT_APP(scope, receive, send)  # long poll, authorized by its single-use secret
             return
         if scope['type'] == 'http':
             headers = dict(scope['headers'])

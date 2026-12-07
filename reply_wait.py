@@ -4,9 +4,11 @@ An assistant that is waiting for someone to answer in Telegram should not re-rea
 timer: every check wakes the model. Instead:
 
 * `begin_reply_wait` returns a one-shot `wait_url`. An assistant with a shell runs the returned
-  `wait_command` (`curl ... wait_url`) as a BACKGROUND command and ends its turn. The VPS checks the
-  chat every few seconds with plain code; the request returns as soon as a new matching message
-  arrives (or at the deadline). The command finishing is what wakes the assistant.
+  `wait_command` (`curl ... wait_url`). The VPS checks the chat every few seconds with plain code;
+  the request returns as soon as a new matching message arrives (or at the deadline). Where a
+  finished background command wakes the assistant (Claude Code) it runs in the background and the
+  assistant ends its turn; elsewhere (Codex) it runs in the foreground and the assistant keeps its
+  turn open, blocked on the command, spending nothing until it returns.
 * `wait_for_reply` does the same inside one tool call for clients without a shell, for at most
   55 seconds per call.
 
@@ -186,11 +188,17 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
                                include_outgoing: bool = False) -> dict:
         """Wait for someone's answer WITHOUT polling the chat yourself. Use whenever you expect a
         reply and would otherwise re-check the chat on a timer.
-        Returns wait_command: run it as a BACKGROUND shell command (e.g. Bash run_in_background) and
-        end your turn. The VPS checks the chat every ~3 s with plain code (no model time); the command
-        finishes within seconds of a new matching message, or at the deadline, and its finishing
-        wakes you. Its output is JSON: status message|timeout|error, the new messages, and
-        last_message_id for the next wait.
+        Returns wait_command (curl). The VPS checks the chat every ~3 s with plain code (no model
+        time); the command finishes within seconds of a new matching message, or at the deadline.
+        How to run it depends on your environment:
+        - it WAKES you when a background command finishes (Claude Code run_in_background): run it in
+          the background and end your turn;
+        - it does NOT (Codex and most other agents): run it as a normal foreground command and do not
+          end your turn. You are blocked but spend nothing while it waits, and continue the moment it
+          returns. Keep timeout_minutes below your command timeout (e.g. 20 min with a 25 min command
+          timeout) and loop: act on messages, then start the next wait.
+        Output is JSON: status message|timeout|error, the new messages, and last_message_id for the
+        next wait.
         after_message_id: only messages newer than this (default: the newest message now).
         Incoming only unless include_outgoing; sender_id / topic_id narrow it further.
         The URL works once, needs no credentials, expires after timeout_minutes (1–360).
@@ -202,7 +210,10 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
         return {'wait_id': wait_id, 'chat': chat, 'after_message_id': spec['after_message_id'],
                 'wait_url': url, 'expires_in_seconds': int(deadline - time.time()),
                 'wait_command': f"curl -sS --max-time {timeout_minutes * 60 + 60} '{url}'",
-                'how_to': 'Run wait_command in the background and stop; you are woken when it finishes.'}
+                'how_to': ('If finishing background commands wakes you (Claude Code), run wait_command in the '
+                           'background and end your turn. Otherwise (Codex and most agents) run it in the '
+                           'foreground and keep your turn open: nothing is spent while it waits. Then act and '
+                           'start the next wait from last_message_id.')}
 
     @mcp.tool(annotations=read)
     async def wait_for_reply(chat_id: int, expected_chat: str, after_message_id: int = 0,

@@ -389,38 +389,84 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
 
     @mcp.tool(annotations=write)
     async def set_reaction(chat_id: int, expected_chat: str, message_id: int, emoji: str | None = None,
-                           custom_emoji_id: int | None = None) -> dict:
+                           custom_emoji_id: int | str | None = None, fallback_emoji: str | None = None) -> dict:
         """Set the account's one reaction on a message, or remove its reactions (no emoji and no
         custom_emoji_id). Requires user authorization and the exact message/chat.
         emoji: a standard emoji. custom_emoji_id: a Premium custom emoji (document id), for example
-        the owner's own "in progress" reaction; find ids with invoke_mtproto messages.getRecentReactions
-        (+ messages.getCustomEmojiDocuments for their meaning). Allowed reactions depend on the chat.
+        the owner's own "in progress" reaction. Pass it as a STRING ("5386367538735104399"): these
+        ids exceed 2^53 and JSON clients round them as numbers. A rounded number is recovered from
+        the account's recent reactions when it matches exactly one of them. Find ids with
+        invoke_mtproto messages.getRecentReactions (+ messages.getCustomEmojiDocuments for meaning).
+        fallback_emoji: a standard emoji to set instead if Telegram refuses the custom one in this
+        chat (the result says fallback_used). Allowed reactions depend on the chat.
         Returns the verified own selected reaction, not other people's reactions."""
         if emoji is not None and custom_emoji_id is not None:
             raise ValueError('Give emoji or custom_emoji_id, not both')
-        if emoji is not None and (not emoji.strip() or len(emoji) > 16):
-            raise ValueError('Provide one standard emoji, a custom_emoji_id, or neither to remove')
-        if custom_emoji_id is not None and custom_emoji_id <= 0:
-            raise ValueError('custom_emoji_id must be a positive document id')
-        if custom_emoji_id:
-            wanted = [types.ReactionCustomEmoji(document_id=custom_emoji_id)]
-        else:
-            wanted = [types.ReactionEmoji(emoji)] if emoji else []
+        for value in (emoji, fallback_emoji):
+            if value is not None and (not value.strip() or len(value) > 16):
+                raise ValueError('Provide one standard emoji, a custom_emoji_id, or neither to remove')
+        if custom_emoji_id is not None:
+            text = str(custom_emoji_id).strip()
+            if not text.isdigit() or int(text) <= 0:
+                raise ValueError('custom_emoji_id must be a positive document id, preferably as a string')
+            custom_emoji_id = int(text)
 
         def key(reaction):
             return getattr(reaction, 'emoticon', None) or getattr(reaction, 'document_id', None)
 
+        async def recover(client, given):
+            """The id a JSON client rounded to a float, if exactly one recent custom reaction matches."""
+            found = set()
+            for request in (functions.messages.GetRecentReactionsRequest(limit=100, hash=0),
+                            functions.messages.GetTopReactionsRequest(limit=100, hash=0)):
+                try:
+                    result = await client(request)
+                except errors.RPCError:
+                    continue
+                found |= {r.document_id for r in getattr(result, 'reactions', []) or []
+                          if isinstance(r, types.ReactionCustomEmoji) and float(r.document_id) == float(given)}
+            return found.pop() if len(found) == 1 else None
+
         async with telegram() as client:
             entity, record = await checked_entity(client, chat_id, expected_chat)
             await exact_message(client, entity, message_id)
-            await client(functions.messages.SendReactionRequest(peer=entity, msg_id=message_id, reaction=wanted))
+            notes = {}
+
+            async def send(wanted):
+                await client(functions.messages.SendReactionRequest(peer=entity, msg_id=message_id, reaction=wanted))
+                return wanted
+
+            if custom_emoji_id:
+                try:
+                    wanted = await send([types.ReactionCustomEmoji(document_id=custom_emoji_id)])
+                except (errors.DocumentInvalidError, errors.ReactionInvalidError) as error:
+                    exact = await recover(client, custom_emoji_id)
+                    wanted = None
+                    if exact and exact != custom_emoji_id:
+                        try:
+                            wanted = await send([types.ReactionCustomEmoji(document_id=exact)])
+                            notes['custom_emoji_id_recovered'] = {'given': str(custom_emoji_id), 'used': str(exact)}
+                            custom_emoji_id = exact
+                        except (errors.DocumentInvalidError, errors.ReactionInvalidError) as second:
+                            error = second
+                    if wanted is None:
+                        if not fallback_emoji:
+                            raise ValueError(f'Telegram refused custom emoji {custom_emoji_id} here '
+                                             f'({type(error).__name__}). Pass custom_emoji_id as a string, '
+                                             'or give fallback_emoji to set a standard reaction instead') from None
+                        wanted = await send([types.ReactionEmoji(fallback_emoji)])
+                        notes['fallback_used'] = {'reason': type(error).__name__, 'custom_emoji_id': str(custom_emoji_id)}
+                        emoji, custom_emoji_id = fallback_emoji, None
+            else:
+                wanted = await send([types.ReactionEmoji(emoji)] if emoji else [])
             for attempt in range(5):
                 after = await exact_message(client, entity, message_id)
                 selected = [key(r.reaction) for r in (getattr(after.reactions, 'results', None) or [])
                             if r.chosen_order is not None]
                 if selected == [key(r) for r in wanted]:
                     return {'chat': record, 'message_id': message_id, 'reaction': emoji,
-                            'custom_emoji_id': custom_emoji_id, 'verified': True}
+                            'custom_emoji_id': str(custom_emoji_id) if custom_emoji_id else None,
+                            'verified': True, **notes}
                 if attempt < 4:
                     await asyncio.sleep(.8)
             raise RuntimeError('Own reaction not confirmed; inspect the message')

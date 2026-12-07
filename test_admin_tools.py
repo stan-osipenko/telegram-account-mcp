@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from telethon import types, functions
+from telethon import errors, types, functions
 import admin_tools as admin
 import server
 
@@ -68,7 +68,12 @@ class Fake:
         if isinstance(request, functions.channels.EditTitleRequest): self.channel.title = request.title; return True
         if isinstance(request, functions.messages.CheckChatInviteRequest): return self.preview
         if isinstance(request, functions.messages.SendReactionRequest):
+            for r in request.reaction:
+                if isinstance(r, types.ReactionCustomEmoji) and r.document_id not in getattr(self, 'custom_ok', {r.document_id}):
+                    raise errors.DocumentInvalidError(request=None)
             self.messages[request.msg_id].reactions = NS(results=[NS(reaction=r,chosen_order=0) for r in request.reaction]); return True
+        if isinstance(request, (functions.messages.GetRecentReactionsRequest, functions.messages.GetTopReactionsRequest)):
+            return NS(reactions=[types.ReactionCustomEmoji(d) for d in sorted(getattr(self, 'custom_ok', []))] + [types.ReactionEmoji('👍')])
         if isinstance(request, functions.messages.GetPeerDialogsRequest):
             return NS(dialogs=[NS(unread_mark=self.unread,unread_count=self.count,read_inbox_max_id=10)])
         if isinstance(request, functions.messages.MarkDialogUnreadRequest): self.unread=bool(request.unread); return True
@@ -165,13 +170,28 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         react=self.tools['set_reaction']
         self.assertEqual((await react(-1000000000100,'Test',10,'👍'))['reaction'],'👍')
         self.assertIsNone((await react(-1000000000100,'Test',10,None))['reaction'])
-        custom=await react(-1000000000100,'Test',10,custom_emoji_id=5386367538735104399)
-        self.assertTrue(custom['verified']); self.assertEqual(custom['custom_emoji_id'],5386367538735104399)
+        custom=await react(-1000000000100,'Test',10,custom_emoji_id='5386367538735104399')
+        self.assertTrue(custom['verified']); self.assertEqual(custom['custom_emoji_id'],'5386367538735104399')
         self.assertIsInstance(self.fake.messages[10].reactions.results[0].reaction,types.ReactionCustomEmoji)
         with self.assertRaises(ValueError): await react(-1000000000100,'Test',10,'👍',custom_emoji_id=1)
         self.assertTrue((await react(-1000000000100,'Test',10))['verified'])
         result=await self.tools['edit_chat_info'](-1000000000100,'Test',title='New',about='Description')
         self.assertTrue(result['verified'])
+
+    async def test_custom_reaction_rounded_id_is_recovered_or_falls_back(self):
+        react=self.tools['set_reaction']
+        self.fake.custom_ok={5386367538735104399, 5411197345968701560}
+        rounded=int(float(5386367538735104399))  # what a JSON client sends for the bare number
+        result=await react(-1000000000100,'Test',10,custom_emoji_id=rounded)
+        self.assertEqual(result['custom_emoji_id'],'5386367538735104399')
+        self.assertEqual(result['custom_emoji_id_recovered']['used'],'5386367538735104399')
+        self.assertEqual(self.fake.messages[10].reactions.results[0].reaction.document_id,5386367538735104399)
+        with self.assertRaisesRegex(ValueError,'fallback_emoji'):
+            await react(-1000000000100,'Test',10,custom_emoji_id='123')
+        fallback=await react(-1000000000100,'Test',10,custom_emoji_id='123',fallback_emoji='✍')
+        self.assertEqual((fallback['reaction'],fallback['fallback_used']['reason']),('✍','DocumentInvalidError'))
+        self.assertEqual(self.fake.messages[10].reactions.results[0].reaction.emoticon,'✍')
+        with self.assertRaises(ValueError): await react(-1000000000100,'Test',10,custom_emoji_id='12a')
 
     async def test_explicit_mark_read_clears_count_and_manual_reminder(self):
         result=await self.tools['mark_read'](-1000000000100,'Test')

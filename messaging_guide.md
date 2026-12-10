@@ -27,6 +27,7 @@ whom to write, what to say and when still come only from the owner.
 
 New Telegram features the connector supports, newest first. Each entry: date, feature, how to use it, when it is a good default.
 
+- 2026-12-10 · **Rich messages readable as text** · `read_messages`/`get_message`: `text` of a rich message is its Markdown (`rich.markdown`); plain text when there is any · no special handling needed to read rich posts.
 - 2026-12-07 · **Waiting for replies on the server** · `begin_reply_wait` → background `curl wait_url`; `wait_for_reply` without a shell · default whenever you expect an answer.
 - 2026-12-03 · **Mentions with formatting, message links** · `mentions` + `parse_mode='markdown'/'html'`; `link`, `sender_name` in message records · mention people and link sources in one message.
 - 2026-12-01 · **One-shot file upload URL** · `begin_attachment_upload` → `curl -T` → `send_file` · default for files from a computer.

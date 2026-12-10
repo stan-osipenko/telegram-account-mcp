@@ -9,6 +9,8 @@ from datetime import datetime
 
 from telethon import functions, types, utils
 
+from rich import message_text
+
 GENERAL_TOPIC = 1
 GENERAL_SCAN_FACTOR = 20
 GENERAL_SCAN_MAX = 2000
@@ -40,7 +42,7 @@ def short_message(message):
               'sender_id': utils.get_peer_id(message.from_id) if message.from_id else None}
     if isinstance(message, types.MessageService):
         return {**record, 'service_action': type(message.action).__name__}
-    return {**record, 'text': (message.message or '')[:300], 'has_attachment': bool(message.media)}
+    return {**record, 'text': message_text(message)[:300], 'has_attachment': bool(message.media)}
 
 
 def topic_record(topic, last_message=None):

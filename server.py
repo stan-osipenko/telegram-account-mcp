@@ -35,7 +35,7 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 from instance import CONFIG, PRIVATE
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.20.2'
+SERVICE_VERSION = '1.20.3'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -197,7 +197,7 @@ def message_record(message):
             'link': message_link(message),
             'sender_id': message.sender_id,
             'sender_name': utils.get_display_name(sender) if isinstance(sender, (types.User, types.Channel, types.Chat)) else None,
-            'outgoing': message.out, 'text': message.message or '',
+            'outgoing': message.out, 'text': message_text(message),
             'entities': entity_records(message),
             'reply_to_id': message.reply_to_msg_id,
             'topic_id': message_topic_id(message),
@@ -251,7 +251,7 @@ async def mutate_once(request_id, payload, operation):
 
 
 from md_compat import normalize_markdown
-from rich import blocks_to_markdown, full_rich, input_rich, rich_kind, rich_record, send_rich
+from rich import blocks_to_markdown, full_rich, input_rich, message_text, rich_kind, rich_record, send_rich
 
 
 PARSE_MODES = {'plain': None, 'markdown': 'md', 'md': 'md', 'html': 'html'}
@@ -747,7 +747,8 @@ async def edit_message(chat_id: int, expected_chat: str, message_id: int,
         if (before.message or '') == text and mention_signature(mention_records(before)) == mention_signature(specs):
             return {'edited':False, 'already_matches':True, 'verified':True,
                     'chat':record, 'message':message_record(before)}
-        if (before.message or '') != expected_text:
+        if (before.message or '') != expected_text and not (
+                rich_record(before) and expected_text == message_text(before)):
             raise ValueError('Message text changed since it was read; fetch it again before editing')
         formatting = await input_mentions(client, entity, specs, verify_membership=mentions is not None) if specs else []
         def media_ids(message):

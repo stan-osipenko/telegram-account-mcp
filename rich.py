@@ -71,6 +71,16 @@ def rich_record(message):
             **({'partial': True} if getattr(rich, 'part', False) else {})}
 
 
+def message_text(message):
+    """Text of a message for readers: its plain text, or for a rich message (empty plain text)
+    the Markdown of its rich content, so consumers that only read `text` still see it."""
+    text = getattr(message, 'message', None) or ''
+    if text:
+        return text
+    rich = rich_record(message)
+    return rich['markdown'] if rich else ''
+
+
 async def send_rich(client, entity, text, kind, reply_to=None, top_msg_id=None, schedule=None,
                     link_preview=True):
     reply = None

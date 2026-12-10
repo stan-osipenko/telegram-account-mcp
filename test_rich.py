@@ -83,6 +83,13 @@ class RichTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(record['blocks'][2]['items'], ['аб'])
         self.assertIsNone(rich.rich_record(NS(rich_message=None)))
 
+    def test_message_text_falls_back_to_rich_markdown(self):
+        stored = NS(message='', rich_message=STORED)
+        self.assertEqual(rich.message_text(stored), rich.rich_record(stored)['markdown'])
+        self.assertTrue(rich.message_text(stored).startswith('# Отчёт'))
+        self.assertEqual(rich.message_text(NS(message='plain', rich_message=STORED)), 'plain')
+        self.assertEqual(rich.message_text(NS(message=None, rich_message=None)), '')
+
     async def test_send_rich_markdown_table(self):
         fake = Fake()
         source = '# Отчёт\n\n| Объект | Сумма |\n|---|---|\n| Брестская | 1 000 |'

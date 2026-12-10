@@ -71,7 +71,8 @@ class Fake:
             for r in request.reaction:
                 if isinstance(r, types.ReactionCustomEmoji) and r.document_id not in getattr(self, 'custom_ok', {r.document_id}):
                     raise errors.DocumentInvalidError(request=None)
-            self.messages[request.msg_id].reactions = NS(results=[NS(reaction=r,chosen_order=0) for r in request.reaction]); return True
+            target = getattr(self, 'album_head', {}).get(request.msg_id, request.msg_id)
+            self.messages[target].reactions = NS(results=[NS(reaction=r,chosen_order=0) for r in request.reaction]); return True
         if isinstance(request, (functions.messages.GetRecentReactionsRequest, functions.messages.GetTopReactionsRequest)):
             return NS(reactions=[types.ReactionCustomEmoji(d) for d in sorted(getattr(self, 'custom_ok', []))] + [types.ReactionEmoji('👍')])
         if isinstance(request, functions.messages.GetPeerDialogsRequest):
@@ -192,6 +193,16 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((fallback['reaction'],fallback['fallback_used']['reason']),('✍','DocumentInvalidError'))
         self.assertEqual(self.fake.messages[10].reactions.results[0].reaction.emoticon,'✍')
         with self.assertRaises(ValueError): await react(-1000000000100,'Test',10,custom_emoji_id='12a')
+
+    async def test_reaction_on_album_item_is_verified_on_the_album_head(self):
+        react=self.tools['set_reaction']
+        self.fake.messages[20]=NS(id=20,chat_id=-1000000000100,out=False,action=None,reactions=None,grouped_id=7)
+        self.fake.messages[22]=NS(id=22,chat_id=-1000000000100,out=False,action=None,reactions=None,grouped_id=7)
+        self.fake.album_head={22:20}
+        result=await react(-1000000000100,'Test',22,'👍')
+        self.assertTrue(result['verified'])
+        self.assertEqual(result['album_reaction_on_message_id'],20)
+        self.assertIsNone(self.fake.messages[22].reactions)
 
     async def test_explicit_mark_read_clears_count_and_manual_reminder(self):
         result=await self.tools['mark_read'](-1000000000100,'Test')

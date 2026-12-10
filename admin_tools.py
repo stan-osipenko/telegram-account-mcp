@@ -459,14 +459,26 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
                         emoji, custom_emoji_id = fallback_emoji, None
             else:
                 wanted = await send([types.ReactionEmoji(emoji)] if emoji else [])
+            def own(message):
+                return [key(r.reaction) for r in (getattr(message.reactions, 'results', None) or [])
+                        if r.chosen_order is not None]
+
             for attempt in range(5):
                 after = await exact_message(client, entity, message_id)
-                selected = [key(r.reaction) for r in (getattr(after.reactions, 'results', None) or [])
-                            if r.chosen_order is not None]
-                if selected == [key(r) for r in wanted]:
+                candidates = [after]
+                group = getattr(after, 'grouped_id', None)
+                if group:
+                    # Telegram keeps an album's reactions on one message of the group (usually the
+                    # first), not on the item that was reacted to.
+                    ids = [i for i in range(message_id - 9, message_id + 10) if i > 0 and i != message_id]
+                    candidates += [m for m in await client.get_messages(entity, ids=ids)
+                                   if m and getattr(m, 'grouped_id', None) == group]
+                holder = next((m for m in candidates if own(m) == [key(r) for r in wanted]), None)
+                if holder is not None:
                     return {'chat': record, 'message_id': message_id, 'reaction': emoji,
                             'custom_emoji_id': str(custom_emoji_id) if custom_emoji_id else None,
-                            'verified': True, **notes}
+                            'verified': True, **notes,
+                            **({'album_reaction_on_message_id': holder.id} if holder.id != message_id else {})}
                 if attempt < 4:
                     await asyncio.sleep(.8)
             raise RuntimeError('Own reaction not confirmed; inspect the message')

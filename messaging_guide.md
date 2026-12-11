@@ -27,6 +27,7 @@ whom to write, what to say and when still come only from the owner.
 
 New Telegram features the connector supports, newest first. Each entry: date, feature, how to use it, when it is a good default.
 
+- 2026-12-11 · **Checklists** · `send_checklist(title, items)` sends a native to-do list with tick boxes; `others_can_complete=true` (default) lets everyone tick themselves; `get_checklist` shows who ticked what, `append_checklist_items` / `set_checklist_items` add and tick items; `read_messages` shows `checklist` too. Needs Premium · default when the owner asks for a list people mark themselves (payments, who's coming, who brings what) — never a text message with ⬜.
 - 2026-12-10 · **Reactions on albums** · `set_reaction` on any item of an album (several photos/files sent together) is verified on the message that holds the album's reactions; the result names it in `album_reaction_on_message_id` · nothing to change in calls.
 - 2026-12-10 · **Rich messages readable as text** · `read_messages`/`get_message`: `text` of a rich message is its Markdown (`rich.markdown`); plain text when there is any · no special handling needed to read rich posts.
 - 2026-12-07 · **Waiting for replies on the server** · `begin_reply_wait` → background `curl wait_url`; `wait_for_reply` without a shell · default whenever you expect an answer.

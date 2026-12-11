@@ -28,6 +28,7 @@ from mentions import (MentionSpec, normalize_mentions, entity_records, mention_r
                       mention_signature, preserve_mentions, input_mentions, verify_mentions,
                       remember_edit, verify_edit_retry)
 import unread_mark
+from checklists import checklist_record
 from unread_mark import flag_unread
 from topics import (message_topic_id, read_topic, search_topic, prepare_topic_send, verify_topic,
                     register_topic_tools)
@@ -35,7 +36,7 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 from instance import CONFIG, PRIVATE
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.20.4'
+SERVICE_VERSION = '1.21.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -210,7 +211,8 @@ def message_record(message):
                           for r in (getattr(getattr(message, 'reactions', None), 'results', None) or [])],
             'attachment': {'name': message.file.name, 'size': message.file.size,
                            'mime_type': message.file.mime_type} if message.file else None,
-            **({'rich': rich} if (rich := rich_record(message)) else {})}
+            **({'rich': rich} if (rich := rich_record(message)) else {}),
+            **({'checklist': todo} if (todo := checklist_record(message)) else {})}
 
 
 def limit_check(value, maximum=100):
@@ -818,6 +820,9 @@ describe_mtproto, invoke_mtproto, get_raw_usage_stats = register_raw_tools(
     mcp, PRIVATE, telegram, checked_entity, mutate_once, READ, WRITE)
 from voice import register_voice_tools
 transcribe_voice = register_voice_tools(mcp, PRIVATE, telegram, READ)
+from checklists import register_checklist_tools
+send_checklist, get_checklist, append_checklist_items, set_checklist_items = register_checklist_tools(
+    mcp, telegram, checked_entity, mutate_once, READ, WRITE, prepare_topic_send, flag_unread)
 from feature_watch import register_feature_watch_tool
 get_telegram_updates = register_feature_watch_tool(mcp, PRIVATE, READ)
 GUIDE = Path(__file__).resolve().parent / 'messaging_guide.md'

@@ -63,7 +63,7 @@ BLOCKED_METHODS = {
     'contacts.resetsaved': 'удаление контактов',
 }
 DEDICATED = {
-    'messages.sendmessage': 'send_message', 'messages.sendmedia': 'send_file',
+    'messages.sendmessage': 'send_message', 'messages.sendmedia': 'send_file (checklists: send_checklist)',
     'messages.sendmultimedia': 'send_file', 'messages.forwardmessages': 'forward_messages',
     'messages.editmessage': 'edit_message', 'messages.deletemessages': 'delete_messages',
     'channels.deletemessages': 'delete_messages', 'messages.sendreaction': 'set_reaction',
@@ -76,6 +76,7 @@ DEDICATED = {
     'messages.exportchatinvite': 'create_invite_link', 'channels.createforumtopic': 'create_topic',
     'messages.createforumtopic': 'create_topic',
     'channels.editphoto': 'set_chat_photo', 'messages.editchatphoto': 'set_chat_photo',
+    'messages.appendtodolist': 'append_checklist_items', 'messages.toggletodocompleted': 'set_checklist_items',
 }
 
 

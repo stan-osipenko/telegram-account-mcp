@@ -7,9 +7,9 @@ redirects are followed manually and re-checked, and the body is capped at the 32
 Optional convert='voice' re-encodes audio to mono OGG/Opus for send_file(as_voice=true).
 Google Drive share links (file shared «anyone with the link») are accepted too: they are rewritten to
 the direct download address, and an HTML answer (file not shared, or Drive's confirm page) is refused.
-With private/gdrive-readonly.conf (an rclone config whose remote `gdro` has scope drive.readonly)
-Drive links are fetched with that account instead, so files need no link sharing; files the
-account cannot read still fall back to the public link.
+With private/gdrive.conf (an rclone config whose remote `gdrive` has scope drive — Stan's account,
+full access, authorized 13.12.2026) Drive links are fetched with that account instead, so files need
+no link sharing; files the account cannot read still fall back to the public link.
 """
 import asyncio
 import hashlib
@@ -70,11 +70,11 @@ def drive_file_id(url):
     return file_id if DRIVE_ID.match(file_id or '') else ''
 
 
-RCLONE_REMOTE = 'gdro'
+RCLONE_REMOTE = 'gdrive'
 
 
 def drive_api_download(file_id, conf: Path, target: Path):
-    """Fetch a Drive file with the instance's read-only rclone remote (scope drive.readonly);
+    """Fetch a Drive file with the instance's rclone remote (scope drive, Stan's account);
     return (url, content_type, name). PermissionError when the account cannot read it or rclone is
     missing (caller falls back to the public link)."""
     import mimetypes
@@ -252,7 +252,7 @@ def register_url_upload_tool(mcp, private, store, config, annotations):
         work = Path(tempfile.mkdtemp(dir=tmp_root))
         try:
             raw = work / 'download'
-            final_url, content_type, served_name = await asyncio.to_thread(download, url, allowed, raw, private / 'gdrive-readonly.conf')
+            final_url, content_type, served_name = await asyncio.to_thread(download, url, allowed, raw, private / 'gdrive.conf')
             name = filename or served_name or os.path.basename(urllib.parse.urlsplit(final_url).path) or 'file'
             if convert == 'voice':
                 voice = work / 'voice.ogg'

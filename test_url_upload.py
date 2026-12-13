@@ -118,7 +118,7 @@ class DriveApiTests(unittest.TestCase):
         from pathlib import Path
         from unittest import mock
         with tempfile.TemporaryDirectory() as d:
-            creds = Path(d) / 'gdrive-readonly.conf'
+            creds = Path(d) / 'gdrive.conf'
             creds.write_text('{}')
             target = Path(d) / 'out'
             url = 'https://drive.google.com/file/d/1AbCdEfGhIjK/view'

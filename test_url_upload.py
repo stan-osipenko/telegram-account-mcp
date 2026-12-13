@@ -43,6 +43,32 @@ class UrlCheckTests(unittest.TestCase):
                     check_url('https://elevenlabsusercontent.com/a.mp3', ALLOWED)
 
 
+class DriveTests(unittest.TestCase):
+    def test_share_links_become_direct_downloads(self):
+        direct = 'https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMn_-0&export=download&confirm=t'
+        for link in ['https://drive.google.com/file/d/1AbCdEfGhIjKlMn_-0/view?usp=sharing',
+                     'https://drive.google.com/open?id=1AbCdEfGhIjKlMn_-0',
+                     'https://drive.google.com/uc?export=download&id=1AbCdEfGhIjKlMn_-0',
+                     'https://docs.google.com/file/d/1AbCdEfGhIjKlMn_-0/edit']:
+            self.assertEqual(url_upload.drive_direct(link), direct, link)
+        other = 'https://elevenlabsusercontent.com/a.mp3'
+        self.assertEqual(url_upload.drive_direct(other), other)
+        with self.assertRaises(ValueError):
+            url_upload.drive_direct('https://drive.google.com/drive/folders/')
+
+    def test_drive_hosts_allowed_by_default(self):
+        for host in ['drive.google.com', 'drive.usercontent.google.com', 'doc-0k-3c-docs.googleusercontent.com']:
+            self.assertTrue(host_allowed(host, ALLOWED), host)
+        self.assertFalse(host_allowed('evil-google.com', ALLOWED))
+
+    def test_disposition_name(self):
+        self.assertEqual(url_upload.disposition_name('attachment; filename="dash.png"'), 'dash.png')
+        self.assertEqual(url_upload.disposition_name(
+            "attachment; filename=\"x.png\"; filename*=UTF-8''%D0%94%D0%B0%D1%88.png"), 'Даш.png')
+        self.assertEqual(url_upload.disposition_name('attachment; filename="../../etc/passwd"'), 'passwd')
+        self.assertEqual(url_upload.disposition_name(None), '')
+
+
 class StageTests(unittest.TestCase):
     def test_stage_file_is_verified_and_ready(self):
         with tempfile.TemporaryDirectory() as directory:

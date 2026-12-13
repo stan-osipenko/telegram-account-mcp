@@ -37,7 +37,7 @@ from instance import CONFIG, PRIVATE
 import signature_swap
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.25.0'
+SERVICE_VERSION = '1.26.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None

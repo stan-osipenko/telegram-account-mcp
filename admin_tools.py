@@ -9,6 +9,8 @@ import time
 
 from mcp.types import ToolAnnotations
 from telethon import errors, functions, types, utils
+from instance import CONFIG
+import signature_swap
 
 LIMITS = {'create_chat': (5, 86400), 'add_chat_members': (30, 86400),
           'join_chat': (10, 86400), 'remove_chat_member': (30, 86400),
@@ -389,7 +391,8 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
 
     @mcp.tool(annotations=write)
     async def set_reaction(chat_id: int, expected_chat: str, message_id: int, emoji: str | None = None,
-                           custom_emoji_id: int | str | None = None, fallback_emoji: str | None = None) -> dict:
+                           custom_emoji_id: int | str | None = None, fallback_emoji: str | None = None,
+                           animate_seconds: int = 0) -> dict:
         """Set the account's one reaction on a message, or remove its reactions (no emoji and no
         custom_emoji_id). Requires user authorization and the exact message/chat.
         emoji: a standard emoji. custom_emoji_id: a Premium custom emoji (document id), for example
@@ -399,7 +402,19 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
         invoke_mtproto messages.getRecentReactions (+ messages.getCustomEmojiDocuments for meaning).
         fallback_emoji: a standard emoji to set instead if Telegram refuses the custom one in this
         chat (the result says fallback_used). Allowed reactions depend on the chat.
+        animate_seconds (1–3600, needs signature_emoji in instance.json): set the ANIMATED logo
+        reaction now, then the VPS swaps it to the STATIC logo after this many seconds — a one-time
+        'spin, then settle'. Unlike a message edit, a reaction change shows no 'edited' mark. The
+        swap is queued on the VPS (survives restart); pass custom_emoji_id = the animated logo id and
+        fallback_emoji (e.g. 👌) for chats that forbid custom reactions.
         Returns the verified own selected reaction, not other people's reactions."""
+        if animate_seconds:
+            if not 1 <= animate_seconds <= 3600:
+                raise ValueError('animate_seconds must be between 1 and 3600')
+            if not CONFIG['signature_emoji']:
+                raise ValueError('animate_seconds requires signature_emoji in instance.json')
+            if custom_emoji_id is None:
+                raise ValueError('animate_seconds needs custom_emoji_id (the animated logo id)')
         if emoji is not None and custom_emoji_id is not None:
             raise ValueError('Give emoji or custom_emoji_id, not both')
         for value in (emoji, fallback_emoji):
@@ -475,9 +490,17 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
                                    if m and getattr(m, 'grouped_id', None) == group]
                 holder = next((m for m in candidates if own(m) == [key(r) for r in wanted]), None)
                 if holder is not None:
+                    swap = {}
+                    if animate_seconds and custom_emoji_id and CONFIG['signature_emoji']:
+                        static_id = CONFIG['signature_emoji']['static']
+                        signature_swap.schedule_reaction(
+                            private, utils.get_peer_id(entity), holder.id,
+                            time.time() + animate_seconds, static_id, fallback_emoji)
+                        swap = {'reaction_swap': {'after_seconds': animate_seconds,
+                                                  'to_custom_emoji_id': str(static_id), 'scheduled': True}}
                     return {'chat': record, 'message_id': message_id, 'reaction': emoji,
                             'custom_emoji_id': str(custom_emoji_id) if custom_emoji_id else None,
-                            'verified': True, **notes,
+                            'verified': True, **notes, **swap,
                             **({'album_reaction_on_message_id': holder.id} if holder.id != message_id else {})}
                 if attempt < 4:
                     await asyncio.sleep(.8)

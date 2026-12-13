@@ -71,7 +71,16 @@ custom-emoji id in the `<tg-emoji>` entity changes. The two emoji ids are per-in
 parameter is refused. Pending swaps live in `private/pending-signature.jsonl` and a background
 worker started in the server lifespan performs each when due, so the effect survives a restart
 and needs no second call. Use `parse_mode="html"` with a `<tg-emoji emoji-id="<animated id>">`
-tag in the signature.
+tag in the signature. Because a message edit shows an "edited" mark, the default is off.
+
+### Animated reaction that settles
+
+`set_reaction(custom_emoji_id=<animated logo>, animate_seconds=N, fallback_emoji="👌")` sets the
+animated logo as the reaction now and, after `N` seconds (1–3600), the VPS swaps it to the static
+logo. A reaction change shows no "edited" mark, so this is the way to get a one-time "spin, then
+settle" without marking the message. It uses the same background queue as the signature swap
+(`private/pending-signature.jsonl`, survives restart); the static id comes from `signature_emoji`
+in `instance.json`, and `fallback_emoji` is used if a chat forbids custom reactions.
 
 ### Universal MTProto access
 

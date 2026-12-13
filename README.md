@@ -37,7 +37,7 @@ A gateway call goes through the same registered tool as a direct call, with the 
 curl -sS --fail-with-body -T card.png 'https://tg.example.com/upload/<upload_id>/<secret>'
 ```
 
-Then `send_file(upload_id=..., send_as='photo' | 'document')`. The URL works once, for 15 minutes, for that upload only, and needs no connector credentials. The server checks the declared size and SHA-256 and counts the file against the same upload quota. The reverse proxy must pass `/upload/*` to the backend with a body limit of at least 32 MiB (see `deploy/Caddyfile.example`). `upload_url` is built from `public_url`, `private/public-host` or the first host in `allowed_hosts`; without any of them only the base64 path is offered.
+Then `send_file(upload_id=..., send_as='photo' | 'video' | 'document')`. The URL works once, for 15 minutes, for that upload only, and needs no connector credentials. The server checks the declared size and SHA-256 and counts the file against the same upload quota. The reverse proxy must pass `/upload/*` to the backend with a body limit of at least 32 MiB (see `deploy/Caddyfile.example`). `upload_url` is built from `public_url`, `private/public-host` or the first host in `allowed_hosts`; without any of them only the base64 path is offered.
 
 ### Waiting for an answer without spending model time
 

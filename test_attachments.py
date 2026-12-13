@@ -182,5 +182,52 @@ class MutationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(calls[1][2]['force_document'])
 
 
+    async def test_send_file_as_video_streams_with_size(self):
+        import base64, hashlib, struct
+        tools = {}
+        class Registry:
+            def tool(self,**kwargs):
+                def register(function):
+                    tools[function.__name__]=function
+                    return function
+                return register
+        calls = []
+        async def upload_file(path, file_name=None):
+            calls.append(('upload', file_name))
+            return SimpleNamespace(name=file_name)
+        async def send_file(entity, file, **kwargs):
+            calls.append(('send', file, kwargs))
+            return SimpleNamespace(id=9, date=__import__('datetime').datetime(2026,12,13),
+                                   video=object() if kwargs.get('supports_streaming') else None)
+        client = SimpleNamespace(send_file=send_file, upload_file=upload_file)
+        @asynccontextmanager
+        async def telegram(): yield client
+        async def checked(client,chat_id,expected):
+            return SimpleNamespace(),{'chat_id':chat_id}
+        async def mutate(key,payload,operation):
+            calls.append(('payload', payload))
+            return await operation()
+        def box(kind, body): return struct.pack('>I4s', 8 + len(body), kind) + body
+        mvhd = box(b'mvhd', b'\0' * 4 + struct.pack('>IIII', 0, 0, 1000, 78000) + b'\0' * 80)
+        tkhd = box(b'tkhd', b'\0' * 4 + b'\0' * 72 + struct.pack('>II', 1080 << 16, 1920 << 16))
+        data = box(b'ftyp', b'isom\0\0\0\0') + box(b'moov', mvhd + box(b'trak', tkhd)) + box(b'mdat', b'x' * 10)
+        with tempfile.TemporaryDirectory() as directory:
+            register_attachment_tools(Registry(),Path(directory),telegram,checked,mutate,server.READ,server.WRITE)
+            up = await tools['begin_attachment_upload']('clip.mp4', len(data), hashlib.sha256(data).hexdigest(), 'video/mp4')
+            await tools['append_attachment_upload'](up['upload_id'], 0, base64.b64encode(data).decode())
+            result = await tools['send_file'](5, 'x', up['upload_id'], 'video-test-mp4', send_as='video')
+            self.assertTrue(result['video'])
+            self.assertEqual((result['duration'], result['width'], result['height']), (78.0, 1080, 1920))
+            self.assertEqual(calls[0], ('payload', ['file', 5, up['upload_id'], '', 0, 'video']))
+            self.assertEqual(calls[1], ('upload', 'video.mp4'))
+            kwargs = calls[2][2]
+            self.assertFalse(kwargs['force_document'])
+            self.assertTrue(kwargs['supports_streaming'])
+            attr = kwargs['attributes'][0]
+            self.assertEqual((attr.w, attr.h, attr.duration, attr.supports_streaming), (1080, 1920, 78, True))
+            with self.assertRaises(ValueError):
+                await tools['send_file'](5, 'x', up['upload_id'], 'video-test-bad', send_as='gif')
+
+
 if __name__ == '__main__':
     unittest.main()

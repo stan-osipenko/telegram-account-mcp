@@ -21,6 +21,8 @@ from mcp.types import ToolAnnotations
 
 from md_compat import normalize_markdown
 from unread_mark import flag_unread
+import instance
+import work_chat_guard
 
 MAX_FILE = 32 * 1024 * 1024
 MAX_CHUNK = 196608
@@ -372,6 +374,8 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
             caption = normalize_markdown(caption)
         if len(caption) > 1024:
             raise ValueError('Caption must be at most 1024 characters')
+        work_chat_guard.check(instance.CONFIG, chat_id, '', request_id, is_file=True,
+                              caption=caption, has_reply=bool(reply_to_message_id))
         path, meta = store.verified(upload_id)
         if send_as == 'photo' and not meta['mime_type'].startswith('image/'):
             raise ValueError("send_as='photo' needs an image file")
@@ -425,6 +429,7 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
                     await verify_topic(client, entity, chat_id, message.id, topic_id)
                     extra['topic'] = {**topic, 'verified': True}
                 extra.update(await flag_unread(client, entity))
+                work_chat_guard.record(instance.CONFIG, chat_id, '', request_id, is_file=True, caption=caption)
                 return {'sent':True, 'chat':target, 'message_id':message.id, 'date':message.date.isoformat(),
                         'filename':meta['filename'], 'size':meta['size'], 'sha256':meta['sha256'], **extra}
             payload = ['file',chat_id,upload_id,caption,reply_to_message_id]

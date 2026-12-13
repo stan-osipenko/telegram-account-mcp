@@ -46,6 +46,10 @@ DEFAULTS = {
     'setup_cookie': '__Host-tgmcp-setup',
     'url_upload_hosts': None,
     'signature_emoji': None,  # {"animated": "<id>", "static": "<id>"} for send_message animate_signature_minutes
+    'work_chats': None,       # [chat_id, ...] guarded by work_chat_guard (unsigned/duplicate refusal)
+    'required_signature': None,  # marker text that send_message/send_file must carry in work_chats
+    'dedup_seconds': 0,       # refuse a near-identical resend to the same work chat within this window
+    'file_caption_exempt_chars': 80,  # a file whose caption is this short needs no signature marker
 }
 
 

@@ -35,9 +35,10 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 
 from instance import CONFIG, PRIVATE
 import signature_swap
+import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.26.0'
+SERVICE_VERSION = '1.27.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -560,6 +561,7 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
         input_rich(text, kind)  # validates length before any network call
     elif not text.strip() or len(text) > 4096:
         raise ValueError('Message must contain 1–4096 characters')
+    work_chat_guard.check(CONFIG, chat_id, text, request_id, has_reply=bool(reply_to_message_id))
     mode = None if kind else parse_mode_of(parse_mode)
     if mode == 'md':
         text = normalize_markdown(text)
@@ -594,6 +596,7 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
             else:
                 message = await client.send_message(entity, text, parse_mode=mode, link_preview=link_preview,
                                                     reply_to=reply_to, **({'schedule': when} if when else {}))
+            work_chat_guard.record(CONFIG, chat_id, text, request_id)
             verification = {}
             if fallback:
                 verification['rich_fallback'] = {'reason': fallback, 'sent_as': 'plain'}

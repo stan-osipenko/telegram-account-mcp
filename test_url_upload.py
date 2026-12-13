@@ -105,3 +105,32 @@ class VoiceConversionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class DriveApiTests(unittest.TestCase):
+    def test_file_id(self):
+        self.assertEqual(url_upload.drive_file_id('https://drive.google.com/file/d/1AbCdEfGhIjK/view?usp=sharing'), '1AbCdEfGhIjK')
+        self.assertEqual(url_upload.drive_file_id('https://drive.google.com/open?id=1AbCdEfGhIjK'), '1AbCdEfGhIjK')
+        self.assertEqual(url_upload.drive_file_id('https://example.com/file/d/1AbCdEfGhIjK'), '')
+
+    def test_api_used_when_token_present_and_falls_back(self):
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            creds = Path(d) / 'gdrive-readonly.conf'
+            creds.write_text('{}')
+            target = Path(d) / 'out'
+            url = 'https://drive.google.com/file/d/1AbCdEfGhIjK/view'
+            with mock.patch.object(url_upload, 'drive_api_download', return_value=('api', 'image/png', 'a.png')) as api:
+                self.assertEqual(url_upload.download(url, url_upload.DEFAULT_HOSTS, target, creds), ('api', 'image/png', 'a.png'))
+                api.assert_called_once()
+            with mock.patch.object(url_upload, 'drive_api_download', side_effect=PermissionError('403')), \
+                 mock.patch.object(url_upload, 'check_url', side_effect=ValueError('public path')):
+                with self.assertRaisesRegex(ValueError, 'public path'):
+                    url_upload.download(url, url_upload.DEFAULT_HOSTS, target, creds)
+            with mock.patch.object(url_upload, 'drive_api_download') as api, \
+                 mock.patch.object(url_upload, 'check_url', side_effect=ValueError('public path')):
+                with self.assertRaises(ValueError):
+                    url_upload.download(url, url_upload.DEFAULT_HOSTS, target, Path(d) / 'missing.conf')
+                api.assert_not_called()

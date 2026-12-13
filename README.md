@@ -60,6 +60,19 @@ Telegram adds features all the time. `feature_watch.py` runs daily on the server
 .venv/bin/python feature_watch.py --notify
 ```
 
+### Animated signature that settles
+
+Telegram loops animated (video) custom emoji forever, so an animated signature spins without
+end. `send_message(animate_signature_minutes=N)` gives a one-time "spin, then settle": the
+message goes out with the animated custom emoji, and after `N` minutes (1–1440) the VPS edits
+the message in place to the static custom emoji — the visible text is unchanged, only the
+custom-emoji id in the `<tg-emoji>` entity changes. The two emoji ids are per-instance config,
+`signature_emoji` in `instance.json` (`{"animated": "<id>", "static": "<id>"}`); without it the
+parameter is refused. Pending swaps live in `private/pending-signature.jsonl` and a background
+worker started in the server lifespan performs each when due, so the effect survives a restart
+and needs no second call. Use `parse_mode="html"` with a `<tg-emoji emoji-id="<animated id>">`
+tag in the signature.
+
 ### Universal MTProto access
 
 Telegram ships new API methods all the time. Writing a dedicated tool for each one never keeps up. `invoke_mtproto` calls any method that the installed Telethon knows, so updating Telethon makes new Telegram features available right away.

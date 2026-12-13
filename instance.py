@@ -45,6 +45,7 @@ DEFAULTS = {
     'mcp_program': 'mcp',
     'setup_cookie': '__Host-tgmcp-setup',
     'url_upload_hosts': None,
+    'signature_emoji': None,  # {"animated": "<id>", "static": "<id>"} for send_message animate_signature_minutes
 }
 
 

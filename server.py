@@ -34,9 +34,10 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
                     register_topic_tools)
 
 from instance import CONFIG, PRIVATE
+import signature_swap
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.24.0'
+SERVICE_VERSION = '1.25.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -59,9 +60,17 @@ async def lifespan(_):
     if expected and (await CLIENT.get_me()).id != expected:
         await CLIENT.disconnect()
         raise RuntimeError('Telegram session belongs to another account than expected_account_id')
+    swap_task = asyncio.create_task(signature_swap.worker(CLIENT, PRIVATE)) \
+        if CONFIG['signature_emoji'] else None
     try:
         yield {}
     finally:
+        if swap_task:
+            swap_task.cancel()
+            try:
+                await swap_task
+            except asyncio.CancelledError:
+                pass
         await CLIENT.disconnect()
 
 
@@ -510,7 +519,7 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
                        reply_to_message_id: int = 0, schedule_at: str = '',
                        mentions: list[MentionSpec] | None = None, topic_id: int = 0,
                        parse_mode: str = 'plain', link_preview: bool = False,
-                       rich_fallback: bool = False) -> dict:
+                       rich_fallback: bool = False, animate_signature_minutes: int = 0) -> dict:
     """Send only a user-authorized message. First verify the recipient using get_chat.
     expected_chat must exactly match the name or @username. Use a unique request_id per intended
     message and reuse it on retry to prevent duplicate sends. No link preview. Optional mentions
@@ -531,7 +540,19 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
     numbered lists, block quotes, code blocks, dividers, plus inline formatting. Use rich modes for
     reports, comparisons and anything tabular. Rich messages cannot carry named mentions.
     rich_fallback=true: if Telegram refuses the rich format in this chat, send the source as plain
-    text instead (the result says rich_fallback). link_preview shows a preview of the first link."""
+    text instead (the result says rich_fallback). link_preview shows a preview of the first link.
+    animate_signature_minutes (1–1440, needs signature_emoji in instance.json): send with the animated
+    signature custom emoji, then the VPS edits the message in place after this many minutes to the static
+    custom emoji — same visible text, only the emoji id changes (a one-time 'spin, then settle' effect).
+    parse_mode must be html with a <tg-emoji emoji-id='<animated id>'> tag; the swap is scheduled on the VPS
+    and survives restarts, so no further call is needed."""
+    if animate_signature_minutes:
+        if not 1 <= animate_signature_minutes <= 1440:
+            raise ValueError('animate_signature_minutes must be between 1 and 1440')
+        if not CONFIG['signature_emoji']:
+            raise ValueError('animate_signature_minutes requires signature_emoji in instance.json')
+        if rich_kind(parse_mode):
+            raise ValueError('animate_signature_minutes is only for plain/markdown/html messages, not rich')
     kind = rich_kind(parse_mode)
     if kind:
         if mentions:
@@ -595,6 +616,16 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
                 await verify_topic(client, entity, chat_id, message.id, topic_id, scheduled=bool(when))
                 verification['topic'] = {**topic, 'verified': True}
             verification.update(await flag_unread(client, entity))
+            if animate_signature_minutes and not when and not kind:
+                pair = CONFIG['signature_emoji']
+                if signature_swap.has_animated(text, pair['animated']):
+                    static_html = signature_swap.swap_text(text, pair['animated'], pair['static'])
+                    due = time.time() + animate_signature_minutes * 60
+                    signature_swap.schedule(PRIVATE, utils.get_peer_id(entity), message.id, due, static_html)
+                    verification['signature_swap'] = {'after_minutes': animate_signature_minutes, 'scheduled': True}
+                else:
+                    verification['signature_swap'] = {'scheduled': False,
+                                                      'reason': 'animated signature emoji not found in text'}
             if when:
                 return {'scheduled': True, 'chat': record, 'scheduled_message_id': message.id,
                         'scheduled_for': when.isoformat(), **verification}
@@ -606,6 +637,8 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
             payload += ['topic', topic_id]
         if mode or link_preview or kind:
             payload += ['format', mode or ('rich', kind, rich_fallback), link_preview]
+        if animate_signature_minutes:
+            payload += ['animate_signature', animate_signature_minutes]
         return await mutate_once(request_id, payload, send)
 
 

@@ -66,6 +66,18 @@ def schedule_reaction(private: Path, chat_id: int, message_id: int, due_ts: floa
                        'due': due_ts, 'static_id': str(static_id), 'fallback': fallback})
 
 
+def cancel_reaction(private: Path, chat_id: int, message_ids) -> int:
+    """Drop pending reaction swaps for these messages (a later explicit status wins). Returns count."""
+    path = queue_path(private)
+    ids = set(message_ids)
+    entries = _read(path)
+    keep = [e for e in entries if not (e.get('op') == 'reaction' and e['chat_id'] == chat_id
+                                       and e['message_id'] in ids)]
+    if len(keep) != len(entries):
+        _write(path, keep)
+    return len(entries) - len(keep)
+
+
 def _read(path: Path) -> list:
     if not path.exists():
         return []

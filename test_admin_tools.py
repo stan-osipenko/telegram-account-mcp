@@ -194,6 +194,25 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fake.messages[10].reactions.results[0].reaction.emoticon,'✍')
         with self.assertRaises(ValueError): await react(-1000000000100,'Test',10,custom_emoji_id='12a')
 
+    async def test_state_working_and_done_set_status_logos_and_cancel_pending_swap(self):
+        import signature_swap
+        react=self.tools['set_reaction']
+        self.fake.custom_ok={int(admin.STATUS_DEFAULTS['working']),int(admin.STATUS_DEFAULTS['done'])}
+        signature_swap.schedule_reaction(self.private,-1000000000100,10,0,'1','👌')
+        working=await react(-1000000000100,'Test',10,state='working')
+        self.assertEqual((working['custom_emoji_id'],working['state'],working['cancelled_swaps']),
+                         (admin.STATUS_DEFAULTS['working'],'working',1))
+        self.assertNotIn('reaction_swap',working)
+        self.assertEqual(signature_swap._read(signature_swap.queue_path(self.private)),[])
+        done=await react(-1000000000100,'Test',10,state='done')
+        self.assertEqual(done['custom_emoji_id'],'5256105419780174668')
+        self.assertEqual(self.fake.messages[10].reactions.results[0].reaction.document_id,5256105419780174668)
+        self.fake.custom_ok=set()
+        fb=await react(-1000000000100,'Test',10,state='working')
+        self.assertEqual(fb['reaction'],'✍')
+        with self.assertRaises(ValueError): await react(-1000000000100,'Test',10,state='spin')
+        with self.assertRaises(ValueError): await react(-1000000000100,'Test',10,'👍',state='done')
+
     async def test_reaction_on_album_item_is_verified_on_the_album_head(self):
         react=self.tools['set_reaction']
         self.fake.messages[20]=NS(id=20,chat_id=-1000000000100,out=False,action=None,reactions=None,grouped_id=7)

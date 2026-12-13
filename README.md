@@ -82,6 +82,14 @@ settle" without marking the message. It uses the same background queue as the si
 (`private/pending-signature.jsonl`, survives restart); the static id comes from `signature_emoji`
 in `instance.json`, and `fallback_emoji` is used if a chat forbids custom reactions.
 
+### Status reaction: working → done
+
+`set_reaction(state="working")` sets a black-and-white spinning logo that keeps spinning until
+something changes it; `set_reaction(state="done")` sets the static colour logo. Use it as an
+"in progress → finished" mark on a request. Ids come from `status_reactions` in `instance.json`
+(`{"working": "<id>", "done": "<id>"}`; defaults are the owner's own set), the fallback is ✍ / 👌,
+and a pending `animate_seconds` swap on that message is cancelled so it cannot overwrite the status.
+
 ### Universal MTProto access
 
 Telegram ships new API methods all the time. Writing a dedicated tool for each one never keeps up. `invoke_mtproto` calls any method that the installed Telethon knows, so updating Telethon makes new Telegram features available right away.

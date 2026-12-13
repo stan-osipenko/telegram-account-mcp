@@ -18,6 +18,10 @@ LIMITS = {'create_chat': (5, 86400), 'add_chat_members': (30, 86400),
 INVITE = re.compile(r'^(?:https?://)?(?:t|telegram)\.me/(?:\+|joinchat/)([A-Za-z0-9_-]{8,128})/?$')
 USERNAME = re.compile(r'[A-Za-z][A-Za-z0-9_]{3,31}')
 
+# set_reaction state: the owner's AlterStroySpin set (13.12.2026); override in instance.json status_reactions
+STATUS_DEFAULTS = {'working': '5258101381276938734', 'done': '5256105419780174668'}
+STATUS_FALLBACK = {'working': '✍', 'done': '👌'}
+
 
 def strict_reference(value):
     """Never allow Telethon to interpret a display name/bare word/phone as a username."""
@@ -392,7 +396,7 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
     @mcp.tool(annotations=write)
     async def set_reaction(chat_id: int, expected_chat: str, message_id: int, emoji: str | None = None,
                            custom_emoji_id: int | str | None = None, fallback_emoji: str | None = None,
-                           animate_seconds: int = 0) -> dict:
+                           animate_seconds: int = 0, state: str = '') -> dict:
         """Set the account's one reaction on a message, or remove its reactions (no emoji and no
         custom_emoji_id). Requires user authorization and the exact message/chat.
         emoji: a standard emoji. custom_emoji_id: a Premium custom emoji (document id), for example
@@ -407,7 +411,19 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
         'spin, then settle'. Unlike a message edit, a reaction change shows no 'edited' mark. The
         swap is queued on the VPS (survives restart); pass custom_emoji_id = the animated logo id and
         fallback_emoji (e.g. 👌) for chats that forbid custom reactions.
+        state: a status reaction instead of emoji/custom_emoji_id. "working" sets the black-and-white
+        spinning logo and leaves it spinning (no swap) until another call changes it; "done" sets
+        the static colour logo. Ids come from instance.json `status_reactions` (defaults: the owner's
+        AlterStroySpin set). Any pending animate_seconds swap on that message is cancelled. Default
+        fallback_emoji: ✍ for working, 👌 for done.
         Returns the verified own selected reaction, not other people's reactions."""
+        if state:
+            if state not in STATUS_DEFAULTS:
+                raise ValueError('state must be "working" or "done"')
+            if emoji is not None or custom_emoji_id is not None or animate_seconds:
+                raise ValueError('state replaces emoji, custom_emoji_id and animate_seconds')
+            custom_emoji_id = str((CONFIG.get('status_reactions') or {}).get(state) or STATUS_DEFAULTS[state])
+            fallback_emoji = fallback_emoji or STATUS_FALLBACK[state]
         if animate_seconds:
             if not 1 <= animate_seconds <= 3600:
                 raise ValueError('animate_seconds must be between 1 and 3600')
@@ -491,6 +507,10 @@ def register_admin_tools(mcp, private, telegram, checked_entity, mutate_once, re
                 holder = next((m for m in candidates if own(m) == [key(r) for r in wanted]), None)
                 if holder is not None:
                     swap = {}
+                    if state:
+                        dropped = signature_swap.cancel_reaction(
+                            private, utils.get_peer_id(entity), {message_id, holder.id})
+                        swap = {'state': state, **({'cancelled_swaps': dropped} if dropped else {})}
                     if animate_seconds and custom_emoji_id and CONFIG['signature_emoji']:
                         static_id = CONFIG['signature_emoji']['static']
                         signature_swap.schedule_reaction(

@@ -38,7 +38,7 @@ import signature_swap
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.28.0'
+SERVICE_VERSION = '1.29.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None
@@ -485,7 +485,7 @@ async def read_attachment(chat_id: int, message_id: int, offset: int = 0,
                           chunk_size: int = 196608) -> dict:
     """Retrieve attachment bytes as bounded base64 chunks. Reassemble in order to recover the file.
     Stores a private VPS cache, never serves a public URL. Maximum file size is 32 MiB.
-    chunk_size must be 1–196608 bytes. For viewing images use view_attachment; for forwarding
+    chunk_size must be 1–196608 bytes. For viewing images use view_attachment, for videos view_video; for forwarding
     any existing attachment use forward_messages without downloading it."""
     if offset < 0 or not 1 <= chunk_size <= 196608:
         raise ValueError('Invalid chunk range')
@@ -494,18 +494,7 @@ async def read_attachment(chat_id: int, message_id: int, offset: int = 0,
         require_message_chat(message, chat_id)
         if not message or not message.file or message.file.size > 32 * 1024 * 1024:
             raise ValueError('Attachment missing or exceeds 32 MiB')
-        cache = PRIVATE / 'attachments'
-        cache.mkdir(mode=0o700, exist_ok=True)
-        # Cache identity includes edit date and media identity, so edits cannot return old data.
-        identity = f'{chat_id}:{message_id}:{message.edit_date}:{getattr(message.document or message.photo,"id",0)}'
-        path = cache / hashlib.sha256(identity.encode()).hexdigest()
-        if not path.exists():
-            if sum(p.stat().st_size for p in cache.iterdir()) > 256 * 1024 * 1024:
-                for old in sorted(cache.iterdir(), key=lambda p: p.stat().st_mtime):
-                    old.unlink()
-            temporary = path.with_suffix('.part')
-            await client.download_media(message, file=str(temporary))
-            temporary.replace(path)
+        path = await cached_attachment(PRIVATE, client, message, chat_id, message_id)
         with path.open('rb') as stream:
             stream.seek(offset)
             data = stream.read(chunk_size)
@@ -854,6 +843,8 @@ get_message_readers = register_read_receipt_tools(mcp, telegram, READ)
 from raw_mtproto import register_raw_tools
 describe_mtproto, invoke_mtproto, get_raw_usage_stats = register_raw_tools(
     mcp, PRIVATE, telegram, checked_entity, mutate_once, READ, WRITE)
+from video import register_video_tools, cached_attachment
+view_video = register_video_tools(mcp, PRIVATE, telegram, READ)
 from voice import register_voice_tools
 transcribe_voice = register_voice_tools(mcp, PRIVATE, telegram, READ)
 from checklists import register_checklist_tools

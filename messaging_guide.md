@@ -27,6 +27,7 @@ whom to write, what to say and when still come only from the owner.
 
 New Telegram features the connector supports, newest first. Each entry: date, feature, how to use it, when it is a good default.
 
+- 2026-12-13 · **Seeing videos** · `view_video(chat_id, message_id)` returns 1–3 contact sheets (≈1 frame/s, up to 24 per sheet, each tile timed) plus JSON with duration and frame times; `at_seconds=` gives one full-size frame; sound/speech via `transcribe_voice`, which handles ordinary mp4/mov too · default whenever someone sends a video, round video note or screen recording — look before answering.
 - 2026-12-13 · **Video as video** · `send_file(send_as='video')` sends an MP4 as a playable streaming video (duration and size read from the file) instead of a file · use it for clips; `send_as='document'` still sends the file as is.
 - 2026-12-11 · **Checklists** · `send_checklist(title, items)` sends a native to-do list with tick boxes; `others_can_complete=true` (default) lets everyone tick themselves; `get_checklist` shows who ticked what, `append_checklist_items` / `set_checklist_items` add and tick items; `read_messages` shows `checklist` too. Needs Premium · default when the owner asks for a list people mark themselves (payments, who's coming, who brings what) — never a text message with ⬜.
 - 2026-12-10 · **Reactions on albums** · `set_reaction` on any item of an album (several photos/files sent together) is verified on the message that holds the album's reactions; the result names it in `album_reaction_on_message_id` · nothing to change in calls.

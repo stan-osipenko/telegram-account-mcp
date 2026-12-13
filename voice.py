@@ -133,7 +133,8 @@ def register_voice_tools(mcp, private, telegram, read_annotations):
 
     @mcp.tool(annotations=read_annotations)
     async def transcribe_voice(chat_id: int, message_id: int, engine: str = 'auto', refresh: bool = False) -> dict:
-        """Transcribe a voice message / audio / round video note to text (Russian). Read-only:
+        """Transcribe a voice message / audio / round video note / ordinary video (mp4, mov: its
+        soundtrack) to text (Russian). For the picture of a video use view_video. Read-only:
         marks nothing as read. engine: 'auto' (Telegram's own transcription if the account has
         Premium/trial, else local Whisper on the VPS), 'telegram' or 'whisper'. Results are cached.
         Long audio does not block: if not ready within ~45 s returns {status:'pending'} — call again

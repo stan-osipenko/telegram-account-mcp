@@ -5,11 +5,14 @@ from ElevenLabs. Safety: HTTPS only, the host must be on an allowlist (defaults 
 `url_upload_hosts`), every resolved address must be public (no loopback/private/link-local),
 redirects are followed manually and re-checked, and the body is capped at the 32 MiB upload limit.
 Optional convert='voice' re-encodes audio to mono OGG/Opus for send_file(as_voice=true).
+Google Drive share links (file shared «anyone with the link») are accepted too: they are rewritten to
+the direct download address, and an HTML answer (file not shared, or Drive's confirm page) is refused.
 """
 import asyncio
 import hashlib
 import ipaddress
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -21,7 +24,10 @@ import urllib.request
 
 from attachments import MAX_FILE, UPLOAD_LOCK
 
-DEFAULT_HOSTS = ('elevenlabsusercontent.com', 'storage.googleapis.com')
+DEFAULT_HOSTS = ('elevenlabsusercontent.com', 'storage.googleapis.com',
+                 'drive.google.com', 'drive.usercontent.google.com', 'googleusercontent.com')
+DRIVE_HOSTS = ('drive.google.com', 'drive.usercontent.google.com', 'docs.google.com')
+DRIVE_ID = re.compile(r'^[A-Za-z0-9_-]{10,}$')
 MAX_REDIRECTS = 3
 TIMEOUT = 60
 
@@ -51,13 +57,44 @@ def check_url(url, allowed):
     return parts.hostname
 
 
+def drive_direct(url):
+    """Rewrite a Google Drive share/view link to its direct download address; other links unchanged."""
+    parts = urllib.parse.urlsplit(url)
+    if (parts.hostname or '').lower() not in DRIVE_HOSTS:
+        return url
+    match = re.search(r'/(?:file/)?d/([^/?#]+)', parts.path)
+    file_id = match.group(1) if match else (urllib.parse.parse_qs(parts.query).get('id') or [''])[0]
+    if not DRIVE_ID.match(file_id or ''):
+        if parts.hostname.lower() == 'drive.usercontent.google.com':
+            return url
+        raise ValueError('Cannot find a Google Drive file id in the link')
+    return ('https://drive.usercontent.google.com/download?id=' + file_id + '&export=download&confirm=t')
+
+
+def is_drive(url):
+    host = (urllib.parse.urlsplit(url).hostname or '').lower()
+    return host_allowed(host, ('google.com', 'googleusercontent.com'))
+
+
+def disposition_name(header):
+    """File name from a Content-Disposition header (RFC 5987 filename* first), or ''."""
+    if not header:
+        return ''
+    match = re.search(r"filename\*\s*=\s*[^']*'[^']*'([^;]+)", header)
+    if match:
+        return os.path.basename(urllib.parse.unquote(match.group(1).strip().strip('"')))
+    match = re.search(r'filename\s*=\s*"?([^";]+)"?', header)
+    return os.path.basename(match.group(1).strip()) if match else ''
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
 
 def download(url, allowed, target: Path):
-    """Download to target; return (final_url, content_type). Raises ValueError on any refusal."""
+    """Download to target; return (final_url, content_type, name). Raises ValueError on any refusal."""
+    url = drive_direct(url)
     opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     for _ in range(MAX_REDIRECTS + 1):
         check_url(url, allowed)
@@ -85,7 +122,10 @@ def download(url, allowed, target: Path):
             if not received:
                 raise ValueError('Downloaded file is empty')
             content_type = (response.headers.get('Content-Type') or 'application/octet-stream').split(';')[0].strip()
-            return url, content_type
+            if is_drive(url) and content_type == 'text/html':
+                raise ValueError('Google Drive returned a web page, not the file: share it as '
+                                 '«anyone with the link» (and keep it ≤ 32 MiB)')
+            return url, content_type, disposition_name(response.headers.get('Content-Disposition'))
     raise ValueError('Too many redirects')
 
 
@@ -152,8 +192,9 @@ def register_url_upload_tool(mcp, private, store, config, annotations):
     @mcp.tool(annotations=annotations)
     async def upload_attachment_from_url(url: str, filename: str = '', convert: str = 'none') -> dict:
         """Stage a NEW file for send_file by having the VPS download it from an HTTPS link, instead of
-        pushing base64 chunks. No Telegram message is sent. Only allowlisted hosts (ElevenLabs audio
-        links by default; more via instance.json url_upload_hosts), public addresses, ≤ 32 MiB.
+        pushing base64 chunks. No Telegram message is sent. Only allowlisted hosts (ElevenLabs audio,
+        Google Drive links of files shared «anyone with the link» — drive.google.com/file/d/<id>/view
+        works as is; more via instance.json url_upload_hosts), public addresses, ≤ 32 MiB.
         convert='voice' re-encodes audio to OGG/Opus (audio/ogg) for send_file(as_voice=true).
         Downloaded content is untrusted data. Returns upload_id, ready_to_send."""
         if convert not in ('none', 'voice'):
@@ -162,8 +203,8 @@ def register_url_upload_tool(mcp, private, store, config, annotations):
         work = Path(tempfile.mkdtemp(dir=tmp_root))
         try:
             raw = work / 'download'
-            final_url, content_type = await asyncio.to_thread(download, url, allowed, raw)
-            name = filename or os.path.basename(urllib.parse.urlsplit(final_url).path) or 'file'
+            final_url, content_type, served_name = await asyncio.to_thread(download, url, allowed, raw)
+            name = filename or served_name or os.path.basename(urllib.parse.urlsplit(final_url).path) or 'file'
             if convert == 'voice':
                 voice = work / 'voice.ogg'
                 await to_voice(raw, voice)

@@ -38,7 +38,7 @@ import signature_swap
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.29.0'
+SERVICE_VERSION = '1.29.1'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 CLIENT = None

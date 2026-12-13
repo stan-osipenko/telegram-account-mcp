@@ -1,4 +1,5 @@
 """Gateway tools: reach tools added after a client cached its tool list. Fake client, no network."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -48,6 +49,27 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all('mtproto' in (t['name'] + t['summary']).lower() or t['parameters'] for t in filtered['tools']))
         with self.assertRaisesRegex(ValueError, 'Unknown tool'):
             await server.list_tools_live(name='no_such_tool')
+
+    async def test_gateway_passes_images_through_like_a_direct_call(self):
+        from mcp.server.fastmcp.utilities.types import Image
+        manager = server.mcp._tool_manager
+
+        @server.mcp.tool(annotations=server.READ, structured_output=False)
+        async def gateway_image_probe() -> list:
+            return ['{"duration": 1.5}', Image(data=b'\xff\xd8jpeg', format='jpeg')]
+        try:
+            for gateway in ('call_read_tool', 'call_tool'):
+                result = await manager.call_tool(gateway, {'name': 'gateway_image_probe'}, convert_result=True)
+                self.assertEqual([b.type for b in result.content], ['text', 'image'])
+                self.assertEqual(result.content[1].mimeType, 'image/jpeg')
+                self.assertEqual(result.structuredContent['result'], {'duration': 1.5})
+                self.assertEqual(result.structuredContent['media'], ['image'])
+            plain = await manager.call_tool('call_read_tool', {'name': 'describe_mtproto',
+                                            'arguments': {'query': 'messages.getRichMessage'}}, convert_result=True)
+            blocks = plain[0] if isinstance(plain, tuple) else plain   # plain results keep the dict shape
+            self.assertEqual(json.loads(blocks[0].text)['tool'], 'describe_mtproto')
+        finally:
+            manager._tools.pop('gateway_image_probe', None)
 
     async def test_call_read_tool(self):
         result = await server.call_read_tool('describe_mtproto', {'query': 'messages.getRichMessage'})

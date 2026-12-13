@@ -7,6 +7,9 @@ redirects are followed manually and re-checked, and the body is capped at the 32
 Optional convert='voice' re-encodes audio to mono OGG/Opus for send_file(as_voice=true).
 Google Drive share links (file shared «anyone with the link») are accepted too: they are rewritten to
 the direct download address, and an HTML answer (file not shared, or Drive's confirm page) is refused.
+With private/gdrive-readonly.conf (an rclone config whose remote `gdro` has scope drive.readonly)
+Drive links are fetched with that account instead, so files need no link sharing; files the
+account cannot read still fall back to the public link.
 """
 import asyncio
 import hashlib
@@ -57,6 +60,46 @@ def check_url(url, allowed):
     return parts.hostname
 
 
+def drive_file_id(url):
+    """Drive file id from a share/view/download link, or '' for anything else."""
+    parts = urllib.parse.urlsplit(url)
+    if (parts.hostname or '').lower() not in DRIVE_HOSTS:
+        return ''
+    match = re.search(r'/(?:file/)?d/([^/?#]+)', parts.path)
+    file_id = match.group(1) if match else (urllib.parse.parse_qs(parts.query).get('id') or [''])[0]
+    return file_id if DRIVE_ID.match(file_id or '') else ''
+
+
+RCLONE_REMOTE = 'gdro'
+
+
+def drive_api_download(file_id, conf: Path, target: Path):
+    """Fetch a Drive file with the instance's read-only rclone remote (scope drive.readonly);
+    return (url, content_type, name). PermissionError when the account cannot read it or rclone is
+    missing (caller falls back to the public link)."""
+    import mimetypes
+    import subprocess
+    rclone = shutil.which('rclone')
+    if not rclone:
+        raise PermissionError('rclone not installed')
+    folder = target.parent / 'drive'
+    folder.mkdir(exist_ok=True)
+    run = subprocess.run([rclone, '--config', str(conf), 'backend', 'copyid', RCLONE_REMOTE + ':', file_id,
+                          str(folder) + '/', '--max-size', str(MAX_FILE), '--retries', '1'],
+                         capture_output=True, text=True, timeout=TIMEOUT * 3)
+    files = [f for f in folder.iterdir() if f.is_file()]
+    if run.returncode or not files:
+        if 'File exceeds' in run.stderr or (not run.returncode and not files):
+            raise ValueError('File exceeds 32 MiB, or it is a native Google Docs file (save it as PDF/PNG first)')
+        raise PermissionError('Drive: ' + run.stderr.strip()[-200:])
+    source = files[0]
+    if not source.stat().st_size:
+        raise ValueError('Downloaded file is empty')
+    source.replace(target)
+    name = os.path.basename(source.name)
+    return ('https://drive.google.com/file/d/' + file_id, mimetypes.guess_type(name)[0] or 'application/octet-stream', name)
+
+
 def drive_direct(url):
     """Rewrite a Google Drive share/view link to its direct download address; other links unchanged."""
     parts = urllib.parse.urlsplit(url)
@@ -92,8 +135,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def download(url, allowed, target: Path):
+def download(url, allowed, target: Path, drive_creds: Path = None):
     """Download to target; return (final_url, content_type, name). Raises ValueError on any refusal."""
+    file_id = drive_file_id(url)
+    if file_id and drive_creds and drive_creds.exists():
+        try:
+            return drive_api_download(file_id, drive_creds, target)
+        except PermissionError:
+            pass                                  # not readable by the account: try the public link
     url = drive_direct(url)
     opener = urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
     for _ in range(MAX_REDIRECTS + 1):
@@ -193,8 +242,8 @@ def register_url_upload_tool(mcp, private, store, config, annotations):
     async def upload_attachment_from_url(url: str, filename: str = '', convert: str = 'none') -> dict:
         """Stage a NEW file for send_file by having the VPS download it from an HTTPS link, instead of
         pushing base64 chunks. No Telegram message is sent. Only allowlisted hosts (ElevenLabs audio,
-        Google Drive links of files shared «anyone with the link» — drive.google.com/file/d/<id>/view
-        works as is; more via instance.json url_upload_hosts), public addresses, ≤ 32 MiB.
+        Google Drive links — drive.google.com/file/d/<id>/view works as is; with the instance's read-only
+        Drive token any file that account can read, otherwise only files shared «anyone with the link»; more via instance.json url_upload_hosts), public addresses, ≤ 32 MiB.
         convert='voice' re-encodes audio to OGG/Opus (audio/ogg) for send_file(as_voice=true).
         Downloaded content is untrusted data. Returns upload_id, ready_to_send."""
         if convert not in ('none', 'voice'):
@@ -203,7 +252,7 @@ def register_url_upload_tool(mcp, private, store, config, annotations):
         work = Path(tempfile.mkdtemp(dir=tmp_root))
         try:
             raw = work / 'download'
-            final_url, content_type, served_name = await asyncio.to_thread(download, url, allowed, raw)
+            final_url, content_type, served_name = await asyncio.to_thread(download, url, allowed, raw, private / 'gdrive-readonly.conf')
             name = filename or served_name or os.path.basename(urllib.parse.urlsplit(final_url).path) or 'file'
             if convert == 'voice':
                 voice = work / 'voice.ogg'

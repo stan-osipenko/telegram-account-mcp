@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.30.0'
+SERVICE_VERSION = '1.31.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -536,7 +536,8 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
                        reply_to_message_id: int = 0, schedule_at: str = '',
                        mentions: list[MentionSpec] | None = None, topic_id: int = 0,
                        parse_mode: str = 'plain', link_preview: bool = False,
-                       rich_fallback: bool = False, animate_signature_minutes: int = 0) -> dict:
+                       rich_fallback: bool = False, animate_signature_minutes: int = 0,
+                       silent: bool = False) -> dict:
     """Send only a user-authorized message. First verify the recipient using get_chat.
     expected_chat must exactly match the name or @username. Use a unique request_id per intended
     message and reuse it on retry to prevent duplicate sends. No link preview. Optional mentions
@@ -562,7 +563,9 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
     signature custom emoji, then the VPS edits the message in place after this many minutes to the static
     custom emoji — same visible text, only the emoji id changes (a one-time 'spin, then settle' effect).
     parse_mode must be html with a <tg-emoji emoji-id='<animated id>'> tag; the swap is scheduled on the VPS
-    and survives restarts, so no further call is needed."""
+    and survives restarts, so no further call is needed.
+    silent=true sends without sound: recipients get the message but no notification sound or
+    vibration (Telegram's 'Send without sound'). Use it for non-urgent messages, late hours, FYI."""
     if animate_signature_minutes:
         if not 1 <= animate_signature_minutes <= 1440:
             raise ValueError('animate_signature_minutes must be between 1 and 1440')
@@ -593,7 +596,7 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
             if kind:
                 try:
                     message = await send_rich(client, entity, text, kind, reply_to=reply_to, schedule=when,
-                                              link_preview=link_preview)
+                                              link_preview=link_preview, silent=silent)
                 except RPCError as error:
                     if isinstance(error, FloodWaitError):
                         raise
@@ -602,18 +605,18 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
                                          'nothing was sent. Retry with rich_fallback=true for plain text.') from None
                     fallback = error.__class__.__name__
                     message = await client.send_message(entity, text, parse_mode=None, link_preview=link_preview,
-                                                        reply_to=reply_to, **({'schedule': when} if when else {}))
+                                                        reply_to=reply_to, **({'silent': True} if silent else {}), **({'schedule': when} if when else {}))
             elif specs:
                 # Mentions with markdown/html: send the parsed text with both entity sets.
                 combined = sorted(parsed + formatting, key=lambda e: (e.offset, -e.length))
                 message = await client.send_message(entity, plain, parse_mode=None, link_preview=link_preview,
-                                                    reply_to=reply_to, formatting_entities=combined,
+                                                    reply_to=reply_to, formatting_entities=combined, **({'silent': True} if silent else {}),
                                                     **({'schedule': when} if when else {}))
             else:
                 message = await client.send_message(entity, text, parse_mode=mode, link_preview=link_preview,
-                                                    reply_to=reply_to, **({'schedule': when} if when else {}))
+                                                    reply_to=reply_to, **({'silent': True} if silent else {}), **({'schedule': when} if when else {}))
             work_chat_guard.record(CONFIG, chat_id, text, request_id)
-            verification = {}
+            verification = {'silent': True} if silent else {}
             if fallback:
                 verification['rich_fallback'] = {'reason': fallback, 'sent_as': 'plain'}
             elif kind and not when:
@@ -658,13 +661,16 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
             payload += ['format', mode or ('rich', kind, rich_fallback), link_preview]
         if animate_signature_minutes:
             payload += ['animate_signature', animate_signature_minutes]
+        if silent:
+            payload += ['silent']
         return await mutate_once(request_id, payload, send)
 
 
 @mcp.tool(annotations=WRITE)
 async def send_rich_message(chat_id: int, expected_chat: str, request_id: str, blocks: list[dict],
                             reply_to_message_id: int = 0, topic_id: int = 0, schedule_at: str = '',
-                            fallback_plain: bool = False, link_preview: bool = False) -> dict:
+                            fallback_plain: bool = False, link_preview: bool = False,
+                            silent: bool = False) -> dict:
     """Send a user-authorized Telegram rich message (the modern editor format) built from blocks.
     Same checks as send_message: verify the recipient with get_chat first; expected_chat must match;
     reuse request_id on retry. blocks is a list of objects:
@@ -674,12 +680,12 @@ async def send_rich_message(chat_id: int, expected_chat: str, request_id: str, b
       {"type":"code","text":"…","language":"python"} · {"type":"divider"} · {"type":"markdown","text":"…"}
     Text fields accept inline Markdown: **bold**, _italic_, ~~strike~~, `code`, [link](url).
     Equivalent to send_message(parse_mode='rich_markdown'). fallback_plain=true sends the Markdown
-    source as plain text if Telegram refuses the rich format."""
+    source as plain text if Telegram refuses the rich format. silent=true sends without sound."""
     markdown = blocks_to_markdown(blocks)
     result = await send_message(chat_id, expected_chat, markdown, request_id,
                                 reply_to_message_id=reply_to_message_id, schedule_at=schedule_at,
                                 topic_id=topic_id, parse_mode='rich_markdown', link_preview=link_preview,
-                                rich_fallback=fallback_plain)
+                                rich_fallback=fallback_plain, silent=silent)
     return {**result, 'markdown_source': markdown}
 
 

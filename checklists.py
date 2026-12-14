@@ -84,14 +84,15 @@ def register_checklist_tools(mcp, telegram, checked_entity, mutate_once, READ, W
     @mcp.tool(annotations=WRITE)
     async def send_checklist(chat_id: int, expected_chat: str, title: str, items: list[str], request_id: str,
                              others_can_complete: bool = True, others_can_append: bool = False,
-                             reply_to_message_id: int = 0, topic_id: int = 0) -> dict:
+                             reply_to_message_id: int = 0, topic_id: int = 0, silent: bool = False) -> dict:
         """Send a native Telegram checklist (to-do list with tick boxes), only when the user asked
         for it in that exact chat. Verify the chat first (get_chat); expected_chat must match its name.
         items: 1–30 strings, 1–255 characters each; they get ids 1..N. others_can_complete=true
         (default) lets every member tick items themselves — use it for "everyone marks themselves"
         lists (payments, who is coming, who brings what). others_can_append lets members add items.
         Needs Telegram Premium on the owner's account. Items are plain text (no mentions). Stable
-        request_id prevents a duplicate checklist on retry. The checklist is read back and verified."""
+        request_id prevents a duplicate checklist on retry. The checklist is read back and verified.
+        silent=true sends without sound (no notification sound for recipients)."""
         title = clean_title(title)
         items = clean_items(items)
         async with telegram() as client:
@@ -101,7 +102,7 @@ def register_checklist_tools(mcp, telegram, checked_entity, mutate_once, READ, W
             async def send():
                 media = types.InputMediaTodo(todo=build_todo(title, items, others_can_complete, others_can_append))
                 request = functions.messages.SendMediaRequest(
-                    peer=await client.get_input_entity(entity), media=media, message='',
+                    peer=await client.get_input_entity(entity), media=media, message='', silent=silent or None,
                     reply_to=types.InputReplyToMessage(reply_to_msg_id=reply_to) if reply_to else None)
                 try:
                     result = await client(request)
@@ -116,9 +117,10 @@ def register_checklist_tools(mcp, telegram, checked_entity, mutate_once, READ, W
                 extra = await flag_unread(client, entity) if flag_unread else {}
                 return {'sent': True, 'chat': record, 'message_id': message.id,
                         'date': message.date.isoformat(), 'checklist': checklist,
-                        **({'topic': {**topic, 'verified': True}} if topic else {}), **extra}
+                        **({'topic': {**topic, 'verified': True}} if topic else {}),
+                        **({'silent': True} if silent else {}), **extra}
             payload = ['checklist', chat_id, title, items, others_can_complete, others_can_append,
-                       reply_to_message_id, topic_id]
+                       reply_to_message_id, topic_id] + (['silent'] if silent else [])
             return await mutate_once(request_id, payload, send)
 
     @mcp.tool(annotations=READ)

@@ -82,14 +82,15 @@ def message_text(message):
 
 
 async def send_rich(client, entity, text, kind, reply_to=None, top_msg_id=None, schedule=None,
-                    link_preview=True):
+                    link_preview=True, silent=False):
     reply = None
     if reply_to or top_msg_id:
         reply = types.InputReplyToMessage(reply_to_msg_id=reply_to or top_msg_id,
                                           top_msg_id=top_msg_id if reply_to and top_msg_id else None)
     request = functions.messages.SendMessageRequest(
         peer=entity, message='', rich_message=input_rich(text, kind, link_preview),
-        reply_to=reply, schedule_date=schedule, no_webpage=not link_preview)
+        reply_to=reply, schedule_date=schedule, no_webpage=not link_preview,
+        silent=silent or None)
     result = await client(request)
     return client._get_response_message(request, result, entity)
 

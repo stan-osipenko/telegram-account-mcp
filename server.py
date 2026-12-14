@@ -35,10 +35,11 @@ from topics import (message_topic_id, read_topic, search_topic, prepare_topic_se
 
 from instance import CONFIG, PRIVATE
 import signature_swap
+import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.29.2'
+SERVICE_VERSION = '1.30.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -54,7 +55,7 @@ async def lifespan(_):
     credentials = json.loads((PRIVATE / 'credentials.json').read_text())
     CLIENT = TelegramClient(str(PRIVATE / CONFIG['session']), credentials['api_id'], credentials['api_hash'],
                             device_model=CONFIG['name'], system_version='Linux VPS', app_version=SERVICE_VERSION,
-                            flood_sleep_threshold=0, receive_updates=False)
+                            flood_sleep_threshold=0, receive_updates=topic_watch.enabled(PRIVATE))
     await CLIENT.connect()
     if not await CLIENT.is_user_authorized():
         raise RuntimeError('Telegram session is not authorized; interactive login is required')
@@ -64,15 +65,20 @@ async def lifespan(_):
         raise RuntimeError('Telegram session belongs to another account than expected_account_id')
     swap_task = asyncio.create_task(signature_swap.worker(CLIENT, PRIVATE)) \
         if CONFIG['signature_emoji'] else None
+    watch_task = asyncio.create_task(topic_watch.worker(CLIENT, PRIVATE, telegram)) \
+        if topic_watch.enabled(PRIVATE) else None
     try:
         yield {}
     finally:
-        if swap_task:
-            swap_task.cancel()
-            try:
-                await swap_task
-            except asyncio.CancelledError:
-                pass
+        for task in (swap_task, watch_task):
+            if task:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
         await CLIENT.disconnect()
 
 

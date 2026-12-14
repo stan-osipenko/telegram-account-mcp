@@ -159,3 +159,17 @@ Issues and pull requests are welcome, especially new dedicated tools for frequen
 ## License
 
 MIT
+
+## Topic watch: push alerts for matching announcements (1.30.0)
+
+Optional real-time watcher (`topic_watch.py`) for forum topics where people post exchange
+announcements with `#ищу` / `#предлагаю`. It runs inside the connector on the same Telethon session,
+listens to `NewMessage` / `MessageEdited` events (seconds) with a 30-second history poll as a safety net,
+matches announcements with `exchange_rules.py` (keywords in `exchange_rules.json`, overridable in
+`private/exchange-rules.json`) and pushes matches to the owner through a Telegram bot. It never writes
+to the watched chats. Struck-through or "поменялись" announcements are treated as closed.
+
+Enable it per instance with `private/topic-watch.json` (format in the module docstring). Without that file
+the connector behaves exactly as before (updates are not even received). Control commands
+(`pause`, `resume`, `status`, `test`, `backfill 24h`) arrive as JSON lines in `control_file`, written by
+whatever bot the owner talks to.

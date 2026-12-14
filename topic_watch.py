@@ -56,7 +56,11 @@ def normalize(msg) -> dict:
 
 def format_hit(hit: dict, m: dict, chat_id: int, chat: dict, topic_id: int, rate: dict | None) -> str:
     who = m['name'] + (f" (@{m['username']})" if m['username'] else '')
-    when = m['date'].astimezone(MSK).strftime('%H:%M') if m.get('date') else ''
+    when = ''
+    if m.get('date'):
+        local = m['date'].astimezone(MSK)
+        same_day = local.date() == datetime.now(MSK).date()
+        when = local.strftime('%H:%M' if same_day else '%d.%m %H:%M')
     link = f"https://t.me/c/{str(chat_id).removeprefix('-100')}/{topic_id}/{m['id']}"
     lines = [f"🔔 {hit['rule']}" + (f"  {hit['label']}" if hit['label'] else ''),
              f"{who} · {chat['name']}/{chat['topics'].get(str(topic_id), topic_id)} · {when} МСК",

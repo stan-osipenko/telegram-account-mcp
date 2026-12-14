@@ -11,7 +11,7 @@ class FormatTest(unittest.TestCase):
         chat = {'name': 'Вастрик.Бартер', 'topics': {'23135': 'Обмен крипты'}}
         text = tw.format_hit(hit, m, -1001704983416, chat, 23135, {'vastrik': 87.55, 'google': 83.25})
         self.assertIn('https://t.me/c/1704983416/23135/77', text)
-        self.assertIn('12:05 МСК', text)
+        self.assertIn('14.12 12:05 МСК', text)
         self.assertIn('Вастрик 87.55', text)
         self.assertIn('Иван (@ivan)', text)
 

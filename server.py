@@ -38,9 +38,10 @@ import signature_swap
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.29.1'
+SERVICE_VERSION = '1.29.2'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
+WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
 CLIENT = None
 NEXT_REQUEST = 0.0
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True)
@@ -181,17 +182,37 @@ mcp.tool = _tool
 
 @asynccontextmanager
 async def telegram():
+    """One Telegram call at a time. A call that hangs (a request Telegram never answers, a dead
+    connection) must not freeze the whole connector: waiting for the connection is capped at
+    WAIT_LIMIT, holding it at HOLD_LIMIT; then the stuck call is cancelled and the connection reset."""
     global NEXT_REQUEST
-    async with LOCK:
+    try:
+        await asyncio.wait_for(LOCK.acquire(), WAIT_LIMIT)
+    except asyncio.TimeoutError:
+        raise ValueError(f'Telegram connection busy with another call for over {WAIT_LIMIT} s; '
+                         'retry in a minute') from None
+    try:
         if time.monotonic() < NEXT_REQUEST:
             raise ValueError(f'Telegram rate limit: retry after {int(NEXT_REQUEST-time.monotonic())+1} seconds')
         try:
-            if not CLIENT.is_connected():
-                await CLIENT.connect()
-            yield CLIENT
+            async with asyncio.timeout(HOLD_LIMIT) as deadline:
+                if not CLIENT.is_connected():
+                    await CLIENT.connect()
+                yield CLIENT
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+            try:
+                await asyncio.wait_for(CLIENT.disconnect(), 15)
+            except Exception:
+                pass
+            raise ValueError(f'Telegram did not answer within {HOLD_LIMIT} s; the call was cancelled and '
+                             'the connection reset. Retry; check the result first if it was a send') from None
         except FloodWaitError as error:
             NEXT_REQUEST = time.monotonic() + error.seconds + 1
             raise ValueError(f'Telegram rate limit: retry after {error.seconds+1} seconds') from None
+    finally:
+        LOCK.release()
 
 
 def chat_record(entity):

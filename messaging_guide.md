@@ -35,6 +35,7 @@ whom to write, what to say and when still come only from the owner.
 
 New Telegram features the connector supports, newest first. Each entry: date, feature, how to use it, when it is a good default.
 
+- 2026-12-16 · **Notes to the owner from a bot** · `notify_owner(text, request_id)` writes to the account owner from the assistant bot, with a push; Telegram HTML, `upload_id` for a file, `silent=true` without sound; the recipient is fixed. Present only where a bot is configured · default for alerts, digests and reports to the owner, instead of Saved Messages.
 - 2026-12-14 · **Send without sound** · `silent=true` in `send_message`, `send_rich_message`, `send_file`, `send_checklist`, `forward_messages`: the message arrives without notification sound or vibration · use it for FYI and non-urgent messages, reports, evening and night sends; urgent questions stay loud.
 - 2026-12-13 · **Seeing videos** · `view_video(chat_id, message_id)` returns 1–3 contact sheets (≈1 frame/s, up to 24 per sheet, each tile timed) plus JSON with duration and frame times; `at_seconds=` gives one full-size frame; sound/speech via `transcribe_voice`, which handles ordinary mp4/mov too · default whenever someone sends a video, round video note or screen recording — look before answering.
 - 2026-12-13 · **Video as video** · `send_file(send_as='video')` sends an MP4 as a playable streaming video (duration and size read from the file) instead of a file · use it for clips; `send_as='document'` still sends the file as is.

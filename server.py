@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.31.1'
+SERVICE_VERSION = '1.32.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -888,6 +888,8 @@ send_checklist, get_checklist, append_checklist_items, set_checklist_items = reg
     mcp, telegram, checked_entity, mutate_once, READ, WRITE, prepare_topic_send, flag_unread)
 from feature_watch import register_feature_watch_tool
 get_telegram_updates = register_feature_watch_tool(mcp, PRIVATE, READ)
+from owner_bot import register_owner_bot_tool
+notify_owner = register_owner_bot_tool(mcp, PRIVATE, UploadStore(PRIVATE / 'uploads'), mutate_once, WRITE)
 GUIDE = Path(__file__).resolve().parent / 'messaging_guide.md'
 
 

@@ -162,6 +162,8 @@ MIT
 
 ## Topic watch: push alerts for matching announcements (1.30.0)
 
+Optional notes from a bot to the owner (`owner_bot.py`): with `private/owner-bot.json` (`owner_id`, `bot_env`) the tool `notify_owner` sends alerts and digests from your bot, with a push, instead of Saved Messages. It can write to nobody else.
+
 Optional real-time watcher (`topic_watch.py`) for forum topics where people post exchange
 announcements with `#ищу` / `#предлагаю`. It runs inside the connector on the same Telethon session,
 listens to `NewMessage` / `MessageEdited` events (seconds) with a 30-second history poll as a safety net,

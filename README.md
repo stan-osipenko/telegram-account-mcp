@@ -133,12 +133,13 @@ Every account runs its own copy of the same code: its own process (or container)
 
 A new release is one `git pull` per instance, so every account gets the same features. For instances in Docker containers under supervisord, `deploy/update-container.sh HOST_DIR CONTAINER CONTAINER_DIR PROGRAM...` does fetch, tests inside the container, rollback on failure, restart and `get_status`.
 
-### Access for ChatGPT and other OAuth clients
+### Access for ChatGPT and Claude over OAuth
 
 `oauth_gateway.py` is a public HTTPS front for one owner:
 - a web page to log in to Telegram (phone, code, 2FA), opened with a one-time bootstrap link;
 - OAuth 2.1 with PKCE and dynamic client registration (`oauth.py`): 1-hour access tokens, rotating 30-day refresh tokens, scope `telegram`, resource bound to `/mcp`;
-- a consent page protected by a separate connection password;
+- only the exact Claude and ChatGPT callback addresses can register;
+- a consent page that names the connecting program, protected by a separate connection password;
 - a proxy to the private MCP backend.
 
 `claude_gateway.py` is the simpler alternative: a static bearer token.

@@ -6,7 +6,7 @@ import re
 import secrets
 import sqlite3
 import time
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 
 from mcp.server.auth.provider import (AuthorizationCode, RefreshToken, AccessToken,
     TokenError, RegistrationError)
@@ -14,6 +14,27 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
 
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
+
+CHATGPT_CALLBACKS = ('https://chatgpt.com/connector_platform_oauth_redirect',
+                     'https://chatgpt.com/connector_platform/oauth/callback')
+CLAUDE_CALLBACKS = ('https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback')
+# Where the consent form may redirect (CSP form-action); no wildcards.
+FORM_ACTIONS = ('https://chatgpt.com/connector/oauth/',) + CHATGPT_CALLBACKS + CLAUDE_CALLBACKS
+
+
+def allowed_callback(uri):
+    """Exact Claude and ChatGPT callbacks, or ChatGPT's per-connector path; nothing else."""
+    uri = str(uri)
+    if uri in CLAUDE_CALLBACKS or uri in CHATGPT_CALLBACKS:
+        return True
+    prefix = 'https://chatgpt.com/connector/oauth/'
+    return uri.startswith(prefix) and re.fullmatch(r'[A-Za-z0-9_-]+', uri[len(prefix):]) is not None
+
+
+def client_label(uri):
+    """Program name for the consent page, taken from this request's checked redirect address."""
+    return 'Claude' if str(uri) in CLAUDE_CALLBACKS else 'ChatGPT'
+
 
 class Provider:
     def __init__(self, private, base, subject=''):
@@ -42,11 +63,8 @@ class Provider:
 
     async def register_client(self, client_info):
         for uri in client_info.redirect_uris:
-            u=urlparse(str(uri))
-            allowed=(u.scheme=='https' and u.netloc=='chatgpt.com' and not u.query and not u.fragment
-                and (u.path in ['/connector_platform_oauth_redirect','/connector_platform/oauth/callback']
-                     or re.fullmatch(r'/connector/oauth/[A-Za-z0-9_-]+',u.path)))
-            if not allowed: raise RegistrationError('invalid_redirect_uri','Only ChatGPT callback URLs are allowed')
+            if not allowed_callback(uri):
+                raise RegistrationError('invalid_redirect_uri','Only Claude and ChatGPT callback URLs are allowed')
         with self.db() as db:
             if db.execute("SELECT COUNT(*) FROM oauth WHERE kind='client'").fetchone()[0]>=100:
                 raise RegistrationError('invalid_client_metadata','Registration capacity reached')

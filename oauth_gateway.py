@@ -32,7 +32,7 @@ from starlette.routing import Route
 from telethon import TelegramClient, errors
 import uvicorn
 
-from oauth import Provider, digest
+from oauth import FORM_ACTIONS, Provider, client_label, digest
 
 os.umask(0o077)
 logging.basicConfig(level=logging.CRITICAL)
@@ -106,7 +106,7 @@ def page(body, *, oauth_form=False):
         # therefore be allowed here, as well as in Provider.register_client.
         response_headers['Content-Security-Policy']=response_headers['Content-Security-Policy'].replace(
             "form-action 'self';",
-            "form-action 'self' https://chatgpt.com/connector/oauth/ https://chatgpt.com/connector_platform_oauth_redirect https://chatgpt.com/connector_platform/oauth/callback;")
+            "form-action 'self' " + ' '.join(FORM_ACTIONS) + ';')
     return HTMLResponse('<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+NAME+'</title><style>body{font:17px system-ui;background:#eef3f7;color:#142337;margin:0}main{max-width:680px;margin:40px auto;padding:28px;background:white;border-radius:20px}input,button{font:inherit;box-sizing:border-box;padding:12px;margin:8px 0;width:100%;border:1px solid #aab9c8;border-radius:8px}button{background:#175bc9;color:white;cursor:pointer}code{overflow-wrap:anywhere}img{max-width:260px;width:100%}.muted{color:#5d6b7c}pre{white-space:pre-wrap}</style><main>'+_fill(body)+'</main></html>',headers=response_headers)
 
 def limited(key, maximum=10, window=60):
@@ -330,8 +330,9 @@ async def setup_retry(request):
 async def consent(request):
     flow=request.query_params.get('flow','')
     value=provider.get('flow',flow)
-    if not value:return page('<h1>Запрос истёк</h1><p>Начните подключение заново в ChatGPT.</p>')
-    return page('<h1>Подключить '+NAME+' к ChatGPT?</h1><p>Разрешается работа с Telegram '+OWNER+': чтение переписки и файлов, отправка и редактирование, группы и другие инструменты. Действия выполняются по вашим поручениям.</p><p>Подключайте только свой аккаунт ChatGPT.</p><form method="post" action="/connect"><input type="hidden" name="flow" value="'+html.escape(flow,quote=True)+'"><input type="hidden" name="csrf" value="'+html.escape(value['csrf'],quote=True)+'"><label>Личный код подключения из настройки<input name="password" type="password" autocomplete="off" required></label><button>Разрешить подключение</button></form>',oauth_form=True)
+    if not value:return page('<h1>Запрос истёк</h1><p>Начните подключение заново в Claude или ChatGPT.</p>')
+    app_name=client_label((value.get('params') or {}).get('redirect_uri',''))
+    return page('<h1>Подключить '+NAME+' к '+app_name+'?</h1><p>Разрешается работа с Telegram '+OWNER+': чтение переписки и файлов, отправка и редактирование, группы и другие инструменты. Действия выполняются по вашим поручениям.</p><p>Подключайте только свой аккаунт '+app_name+'.</p><form method="post" action="/connect"><input type="hidden" name="flow" value="'+html.escape(flow,quote=True)+'"><input type="hidden" name="csrf" value="'+html.escape(value['csrf'],quote=True)+'"><label>Личный код подключения из настройки<input name="password" type="password" autocomplete="off" required></label><button>Разрешить подключение</button></form>',oauth_form=True)
 
 async def consent_post(request):
     if not same_origin(request) or limited('connect',8,60):return Response('Forbidden',403,headers=headers())
@@ -340,10 +341,10 @@ async def consent_post(request):
     values={k:v[0] for k,v in parse_qs(raw.decode()).items()}
     flow=values.get('flow','');record=provider.get('flow',flow)
     if not record:
-        response=page('<h1>Запрос истёк или уже использован</h1><p>Закройте эту вкладку, вернитесь в существующий плагин '+NAME+' в ChatGPT и нажмите «Подключить» ещё раз. Откроется новый запрос. Пересоздавать плагин и входить в Telegram заново не нужно.</p>')
+        response=page('<h1>Запрос истёк или уже использован</h1><p>Закройте эту вкладку, вернитесь в существующий плагин '+NAME+' в Claude или ChatGPT и нажмите «Подключить» ещё раз. Откроется новый запрос. Пересоздавать плагин и входить в Telegram заново не нужно.</p>')
         response.status_code=400
         return response
-    if not hmac.compare_digest(record['csrf'],values.get('csrf','')):return Response('Invalid confirmation form: restart Connect from ChatGPT',400,headers=headers())
+    if not hmac.compare_digest(record['csrf'],values.get('csrf','')):return Response('Invalid confirmation form: restart Connect from Claude or ChatGPT',400,headers=headers())
     try:
         password_record=json.loads((PRIVATE/'connection-password.json').read_text())
         actual=hashlib.pbkdf2_hmac('sha256',values.get('password','').encode(),bytes.fromhex(password_record['salt']),300000).hex()

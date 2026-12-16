@@ -101,6 +101,17 @@ class GatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(good.status_code,303)
             approve.assert_called_once_with('test-flow')
 
+    async def test_consent_names_the_program_and_lets_claude_redirect(self):
+        for uri,name,other in [('https://claude.ai/api/mcp/auth_callback','Claude','ChatGPT'),
+                               ('https://claude.com/api/mcp/auth_callback','Claude','ChatGPT'),
+                               ('https://chatgpt.com/connector/oauth/unit','ChatGPT','Claude')]:
+            gateway.provider.put('flow','f',{'csrf':'c','params':{'redirect_uri':uri}},time.time()+60)
+            response=await self.http.get('/connect?flow=f')
+            self.assertIn('к '+name+'?',response.text);self.assertNotIn(other,response.text)
+            form_action=response.headers['content-security-policy'].split('form-action ')[1].split(';')[0].split()
+            self.assertIn('https://claude.ai/api/mcp/auth_callback',form_action)
+            self.assertIn('https://claude.com/api/mcp/auth_callback',form_action)
+
     async def test_expired_consent_explains_how_to_start_fresh_without_granting_access(self):
         with patch.object(gateway.provider,'approve') as approve:
             expired=await self.http.post('/connect',headers={'Origin':gateway.PUBLIC},data={'flow':'missing','csrf':'x','password':'x'})

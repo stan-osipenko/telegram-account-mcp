@@ -96,6 +96,8 @@ class FeatureWatchTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn('names', (await tool(include_missing=True))['missing_in_telethon'])
         guide = await server.get_messaging_guide()
         self.assertIn('Feature log', guide['guide'])
+        self.assertIn('One question, one message', guide['guide'])
+        self.assertIn('One question per message', server.mcp.instructions)
         names = {t.name for t in await server.mcp.list_tools()}
         self.assertTrue({'get_telegram_updates', 'get_messaging_guide'} <= names)
 

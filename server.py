@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.31.0'
+SERVICE_VERSION = '1.31.1'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -125,6 +125,8 @@ mcp = FastMCP(CONFIG['name'], stateless_http=True, json_response=True,
               'For anything no dedicated tool covers, find the Telegram API method with describe_mtproto and call it '
               'with invoke_mtproto. Reads run at once; writes only after the owner explicitly authorized that exact '
               'action (confirm_write=true, request_id, expected_chat). Always prefer a dedicated tool when one exists. '
+              'One question per message: send several questions to a person as separate messages, so each can be '
+              'replied to on its own; never one message with a list of questions. '
               'Before writing anything on the owner\'s behalf longer than a short reply, read get_messaging_guide '
               'once per conversation and use its default formats (it grows as Telegram adds features). '
               'Your tool list may be cached from an older version of this connector: if a tool or parameter '
@@ -547,6 +549,7 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
     Mention entities are read back and verified. Omitted/empty mentions retains plain-text behavior.
     Mentions combine with parse_mode 'markdown'/'html' (e.g. a mention plus a [labelled link](url)
     in one message): then ranges count in the text AFTER formatting is removed, i.e. what readers see.
+    One question per message: several questions to a person are several send_message calls, not a list.
     Optional schedule_at is ISO 8601 WITH timezone, 30 seconds–365 days ahead. It schedules one
     Telegram message, not assistant tasks. Scheduled IDs belong to scheduled history, not normal history.
     Optional topic_id (from list_topics; 1 = General) posts into that forum topic; a

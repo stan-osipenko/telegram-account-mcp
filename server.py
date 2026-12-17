@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.33.2'
+SERVICE_VERSION = '1.34.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -452,6 +452,44 @@ async def mark_chat_unread(chat_id: int, expected_chat: str, unread: bool = True
                 'previous_unread_mark': before['unread_mark'],
                 'unread_message_count': after['unread_message_count'],
                 'read_receipts_unchanged': before['read_inbox_max_id'] == after['read_inbox_max_id']}
+
+
+MUTE_FOREVER = 2147483647
+
+
+async def quiet_state(client, entity):
+    peer = types.InputDialogPeer(await client.get_input_entity(entity))
+    result = await client(functions.messages.GetPeerDialogsRequest(peers=[peer]))
+    if not result.dialogs:
+        raise ValueError('Chat is not an existing Telegram dialog')
+    dialog = result.dialogs[0]
+    until = getattr(dialog.notify_settings, 'mute_until', None)
+    until = int(until.timestamp()) if hasattr(until, 'timestamp') else int(until or 0)
+    return {'muted': until > time.time(), 'archived': getattr(dialog, 'folder_id', None) == 1}
+
+
+@mcp.tool(annotations=WRITE)
+async def set_chat_quiet(chat_id: int, expected_chat: str, mute: bool = True,
+                         archive: bool | None = None) -> dict:
+    """Mute or unmute ONE chat for this account (no sound, no notifications, forever) and optionally
+    move it to or from the Archive, only when the owner asks for it. Verify the chat first.
+    mute=True mutes it, False restores notifications; archive=True moves it to the Archive, False back
+    to the main list, None leaves it. A muted archived chat stays archived when new messages come.
+    Changes nothing else: no other chats, no account settings, no messages. State is read back."""
+    async with telegram() as client:
+        entity, record = await checked_entity(client, chat_id, expected_chat)
+        before = await quiet_state(client, entity)
+        settings = types.InputPeerNotifySettings(mute_until=MUTE_FOREVER if mute else 0,
+                                                 show_previews=not mute, silent=mute)
+        await client(functions.account.UpdateNotifySettingsRequest(
+            peer=types.InputNotifyPeer(await client.get_input_entity(entity)), settings=settings))
+        if archive is not None:
+            await client(functions.folders.EditPeerFoldersRequest(folder_peers=[
+                types.InputFolderPeer(peer=await client.get_input_entity(entity), folder_id=1 if archive else 0)]))
+        after = await quiet_state(client, entity)
+        if after['muted'] != mute or (archive is not None and after['archived'] != archive):
+            raise RuntimeError(f'Telegram did not confirm the change (now {after}); recheck the chat')
+        return {'updated': True, 'chat': record, **after, 'previous': before}
 
 
 @mcp.tool(annotations=READ)

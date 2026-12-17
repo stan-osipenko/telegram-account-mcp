@@ -44,6 +44,7 @@ CLAIM_SECONDS = 900
 MAX_SUBSCRIPTION_HOURS = 168
 FETCH_LIMIT = 50
 SKIPPED_LIMIT = 100
+HISTORY_LIMIT = 20
 WAIT_PATH = re.compile(r'/wait/([0-9a-f]{32})/([A-Za-z0-9_-]{32,64})')
 RULES_ID = re.compile(r'[A-Za-z0-9_-]{1,40}')
 RULE_LISTS = ('include', 'include_strong', 'exclude')
@@ -56,6 +57,10 @@ RULES_FORMAT = (
     'wake_reply_to: message ids, a reply to any wakes; wake_senders: sender ids that always wake; '
     'wake_empty_with_file: a file without text wakes (default true). Terms are case-insensitive substrings '
     '(ё = е, any dash = -) of the text, caption and file name; prefix "re:" for a regular expression.')
+
+
+def _when(ts):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(ts)) if ts else None
 
 
 class WaitRejected(Exception):
@@ -331,6 +336,8 @@ class WaitStore:
             except (OSError, ValueError):
                 self.waits = {}
             for wait in self.waits.values():
+                if wait.get('connected'):
+                    self._log(wait, {'start': wait.get('seen'), 'end': self.clock(), 'result': 'server restarted'})
                 wait['connected'] = False
             self.save()
 
@@ -420,14 +427,21 @@ class WaitStore:
             task.end_reason = reason
             task.cancel()
 
-    def release(self, wait_id, cursors=None):
-        """Connection over: a one-shot wait is deleted, a subscription keeps its new cursors."""
+    @staticmethod
+    def _log(wait, entry):
+        wait['history'] = (wait.get('history') or [])[-(HISTORY_LIMIT - 1):] + [entry]
+
+    def release(self, wait_id, cursors=None, result=None):
+        """Connection over: a one-shot wait is deleted, a subscription keeps its new cursors and a
+        line in its connection history (when, how long, how it ended) for diagnosing dropped links."""
         wait = self.waits.get(wait_id)
         if not wait:
             return
         if wait['kind'] == 'wait':
             del self.waits[wait_id]
             return
+        if result:
+            self._log(wait, {'start': wait.get('seen'), 'end': self.clock(), 'result': result})
         wait['connected'] = False
         wait['seen'] = self.clock()
         if cursors:
@@ -453,6 +467,10 @@ class WaitStore:
                  'created_seconds_ago': int(now - w['created']), 'expires_in_seconds': int(w['deadline'] - now),
                  'client_connected': k in self.running,
                  'url_opened': w['claimed'],
+                 **({'recent_connections': [
+                     {'started': _when(h.get('start')), 'seconds': int((h.get('end') or 0) - (h.get('start') or 0)),
+                      'result': h.get('result')} for h in w.get('history', [])[-10:]]}
+                    if w['kind'] == 'subscription' else {}),
                  **({'alert_after_minutes': w['alert_after_minutes'],
                      'last_seen_seconds_ago': int(now - w.get('seen', now))}
                     if w.get('alert_after_minutes') else {})} for k, w in self.waits.items()]
@@ -566,7 +584,7 @@ def create_wait_app(store, ctx):
         task.end_reason = None
         store.running[wait_id] = task
         gone = asyncio.ensure_future(wait_disconnect(receive))
-        cursors = None
+        cursors, ended = None, 'client disconnected'
         try:
             await asyncio.wait({task, gone}, return_when=asyncio.FIRST_COMPLETED)
             if not task.done():                  # client disconnected: free the slot, nothing to send
@@ -579,16 +597,17 @@ def create_wait_app(store, ctx):
                 outcome = {'status': task.end_reason or 'cancelled'}
             except Exception as error:  # noqa: BLE001 - report instead of dropping the connection
                 outcome = {'status': 'error', 'error': str(error)[:300]}
+            ended = 'answer sent: ' + outcome['status']
             try:
                 await finish(result_payload(spec, outcome))
             except Exception:  # noqa: BLE001 - the client went away; do not move the cursors
-                cursors = None
+                cursors, ended = None, 'answer could not be sent'
         finally:
             gone.cancel()
             if store.running.get(wait_id) is task:
                 del store.running[wait_id]
             if wait_id in store.waits and store.waits[wait_id] is wait:
-                store.release(wait_id, cursors)
+                store.release(wait_id, cursors, ended)
     return app
 
 
@@ -711,7 +730,10 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
         Each connection (curl the URL, optional ?minutes=1–360, default 50) is one long poll over the
         chats: it returns when a message passes the rules or at the end of `minutes`, like
         begin_reply_wait. The server keeps the cursors and moves them after every delivered answer;
-        ?after=chat:id,chat:id overrides them (e.g. to re-read after a lost answer). A new connection
+        ?after=chat:id,chat:id overrides them. A dropped link can lose an answer that reached the proxy
+        but not you, so a robust watcher always passes ?after= with last_message_ids of the last answer it
+        actually parsed (first connection: none). list_waits shows each subscription's recent connections
+        and how they ended. A new connection
         replaces a running one. Rules by rules_id are re-read at every connection, so set_wait_rules
         applies at once. Survives restarts; lives ttl_hours (1–168), cancel with cancel_subscription.
         alert_after_minutes (0 = off, 5–1440): if no client has been connected for that long, a

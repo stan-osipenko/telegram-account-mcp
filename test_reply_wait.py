@@ -307,6 +307,9 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(payload['status'], 'timeout')
             status, payload, _ = await self.call(app, url[len(BASE):], b'minutes=1&after=1:10')   # re-read
             self.assertEqual([m['id'] for m in payload['messages']], [11])
+            history = restarted.listing()[0]['recent_connections']
+            self.assertEqual([h['result'] for h in history],
+                             ['answer sent: message', 'answer sent: message', 'answer sent: timeout', 'answer sent: message'])
             restarted.cancel(sub_id)
             self.assertEqual(json.loads(path.read_text()), {})
             status, _, _ = await self.call(app, url[len(BASE):])
@@ -335,6 +338,7 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
             saved = json.loads(path.read_text())[sub_id]
             self.assertFalse(saved['connected'])
             self.assertEqual(store.listing()[0]['alert_after_minutes'], 15)
+            self.assertEqual(store.listing()[0]['recent_connections'][-1]['result'], 'client disconnected')
             WaitStore(BASE, clock, path)          # a restart clears a stale "connected"
             self.assertFalse(json.loads(path.read_text())[sub_id]['connected'])
 

@@ -312,6 +312,32 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
             status, _, _ = await self.call(app, url[len(BASE):])
             self.assertEqual(status, 404)
 
+    async def test_subscription_records_when_it_was_last_heard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'subs.json'
+            clock, world, ctx = make()
+            store = WaitStore(BASE, clock, path)
+            with self.assertRaises(ValueError):
+                store.subscribe(spec({1: 0}), 24, alert_after_minutes=2)
+            sub_id, url, _ = store.subscribe(spec({1: 0}), 24, 'mvd-sub', alert_after_minutes=15)
+            saved = json.loads(path.read_text())[sub_id]
+            self.assertEqual((saved['alert_after_minutes'], saved['seen'], saved['connected']), (15, 1000.0, False))
+            gone = asyncio.Event()
+            task = asyncio.ensure_future(self.call(create_wait_app(store, ctx), url[len(BASE):], b'minutes=5',
+                                                   disconnect=gone))
+            for _ in range(5):
+                await asyncio.sleep(0)
+            saved = json.loads(path.read_text())[sub_id]
+            self.assertTrue(saved['connected'])
+            self.assertEqual(saved['connected_until'], saved['seen'] + 300)
+            gone.set()
+            await task
+            saved = json.loads(path.read_text())[sub_id]
+            self.assertFalse(saved['connected'])
+            self.assertEqual(store.listing()[0]['alert_after_minutes'], 15)
+            WaitStore(BASE, clock, path)          # a restart clears a stale "connected"
+            self.assertFalse(json.loads(path.read_text())[sub_id]['connected'])
+
     async def test_saved_rules_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
             clock, world, ctx = make(rules_dir=tmp)

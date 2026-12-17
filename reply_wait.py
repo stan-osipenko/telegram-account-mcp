@@ -332,10 +332,11 @@ class WaitStore:
                 self.waits = {}
             for wait in self.waits.values():
                 wait['connected'] = False
+            self.save()
 
     def save(self):
         if self.path:
-            subs = {k: {**v, 'connected': False} for k, v in self.waits.items() if v['kind'] == 'subscription'}
+            subs = {k: v for k, v in self.waits.items() if v['kind'] == 'subscription'}
             temporary = Path(self.path).with_suffix('.tmp')
             temporary.write_text(json.dumps(subs))
             temporary.replace(self.path)
@@ -375,11 +376,15 @@ class WaitStore:
         wait_id, url = self._new('wait', spec, deadline, replace_key)
         return wait_id, url, deadline
 
-    def subscribe(self, spec, hours, replace_key=''):
+    def subscribe(self, spec, hours, replace_key='', alert_after_minutes=0):
         if not 1 <= hours <= MAX_SUBSCRIPTION_HOURS:
             raise ValueError(f'ttl_hours must be between 1 and {MAX_SUBSCRIPTION_HOURS}')
+        if alert_after_minutes and not 5 <= alert_after_minutes <= 1440:
+            raise ValueError('alert_after_minutes must be 0 (off) or 5–1440')
         deadline = self.clock() + hours * 3600
         wait_id, url = self._new('subscription', spec, deadline, replace_key)
+        self.waits[wait_id].update(alert_after_minutes=alert_after_minutes, seen=self.clock(), connected_until=0)
+        self.save()
         return wait_id, url, deadline
 
     def claim(self, wait_id, secret):
@@ -396,7 +401,18 @@ class WaitStore:
         elif wait_id in self.running:
             self.stop(wait_id, 'replaced')       # a new connection takes over the subscription
         wait['claimed'] = wait['connected'] = True
+        if wait['kind'] == 'subscription':
+            wait['seen'] = self.clock()
+            self.save()
         return wait
+
+    def connected_until(self, wait_id, deadline):
+        """Record how long this connection may last: an outside watchdog treats a connected
+        subscription past this time (+ slack) as silent, e.g. after a crash."""
+        wait = self.waits.get(wait_id)
+        if wait and wait['kind'] == 'subscription':
+            wait['connected_until'] = deadline
+            self.save()
 
     def stop(self, wait_id, reason):
         task = self.running.pop(wait_id, None)
@@ -413,6 +429,7 @@ class WaitStore:
             del self.waits[wait_id]
             return
         wait['connected'] = False
+        wait['seen'] = self.clock()
         if cursors:
             wait['spec']['after'] = {str(c): i for c, i in cursors.items()}
         self.save()
@@ -435,7 +452,10 @@ class WaitStore:
                  'replace_key': w.get('replace_key') or None,
                  'created_seconds_ago': int(now - w['created']), 'expires_in_seconds': int(w['deadline'] - now),
                  'client_connected': k in self.running,
-                 'url_opened': w['claimed']} for k, w in self.waits.items()]
+                 'url_opened': w['claimed'],
+                 **({'alert_after_minutes': w['alert_after_minutes'],
+                     'last_seen_seconds_ago': int(now - w.get('seen', now))}
+                    if w.get('alert_after_minutes') else {})} for k, w in self.waits.items()]
 
 
 class Context:
@@ -531,6 +551,7 @@ def create_wait_app(store, ctx):
             spec = {**spec, 'after': {**spec['after'],
                                       **{str(c): i for c, i in after.items() if str(c) in spec['after']}}}
             deadline = min(wait['deadline'], ctx.clock() + minutes * 60)
+            store.connected_until(wait_id, deadline)
         else:
             deadline = wait['deadline']
         await start(200)
@@ -684,7 +705,8 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
     @mcp.tool(annotations=read)
     async def begin_subscription(chat_ids: list[int], rules_id: str = '', rules: dict | None = None,
                                  ttl_hours: int = 24, after: dict[str, int] | None = None,
-                                 include_outgoing: bool = False, replace_key: str = '') -> dict:
+                                 include_outgoing: bool = False, replace_key: str = '',
+                                 alert_after_minutes: int = 0) -> dict:
         """A reusable wait URL for a local watcher script, so no MCP call is needed between waits.
         Each connection (curl the URL, optional ?minutes=1–360, default 50) is one long poll over the
         chats: it returns when a message passes the rules or at the end of `minutes`, like
@@ -692,11 +714,14 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
         ?after=chat:id,chat:id overrides them (e.g. to re-read after a lost answer). A new connection
         replaces a running one. Rules by rules_id are re-read at every connection, so set_wait_rules
         applies at once. Survives restarts; lives ttl_hours (1–168), cancel with cancel_subscription.
+        alert_after_minutes (0 = off, 5–1440): if no client has been connected for that long, a
+        watchdog on the VPS sends an alert to the people configured for this instance (and a note when
+        it is back) — so a dead watcher computer is noticed. replace_key names it in the alert.
         Keep the URL private: it lets anyone who has it read those chats until it expires."""
         if not chat_ids:
             raise ValueError('chat_ids is required')
         spec, chats = await make_spec(0, '', chat_ids, 0, after, 0, 0, include_outgoing, rules, rules_id)
-        wait_id, url, deadline = store.subscribe(spec, ttl_hours, replace_key)
+        wait_id, url, deadline = store.subscribe(spec, ttl_hours, replace_key, alert_after_minutes)
         return {'subscription_id': wait_id, 'chats': chats, 'after': spec['after'], 'url': url,
                 'expires_in_seconds': int(deadline - time.time()),
                 'connect_command': f"curl -sS --max-time 3100 '{url}?minutes=50'",

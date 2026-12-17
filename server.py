@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.32.1'
+SERVICE_VERSION = '1.33.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -863,7 +863,8 @@ UPLOAD_APP = create_upload_app(register_attachment_tools(
 from attachments import UploadStore
 from reply_wait import register_reply_wait_tools
 begin_reply_wait, wait_for_reply, WAIT_APP = register_reply_wait_tools(
-    mcp, telegram, checked_entity, message_record, message_topic_id, READ, upload_base_url(PRIVATE, CONFIG))
+    mcp, telegram, checked_entity, message_record, message_topic_id, READ, upload_base_url(PRIVATE, CONFIG),
+    private=PRIVATE, write=WRITE)
 from url_upload import register_url_upload_tool
 register_url_upload_tool(mcp, PRIVATE, UploadStore(PRIVATE / 'uploads'), CONFIG,
                          ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))

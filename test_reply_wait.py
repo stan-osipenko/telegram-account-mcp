@@ -1,44 +1,58 @@
-"""begin_reply_wait / wait_for_reply: long poll on the VPS instead of the model re-reading a chat. No network."""
+"""begin_reply_wait / subscriptions / rules: long poll on the VPS instead of the model re-reading chats.
+Fake Telegram and clock, no network."""
 import asyncio
 from contextlib import asynccontextmanager
 import json
+from pathlib import Path
+import tempfile
 import unittest
 
-from reply_wait import (POLL_SECONDS, WaitRejected, WaitStore, check_once, create_wait_app, matches, poll,
-                        result_payload)
+from reply_wait import (CLAIM_SECONDS, MAX_ACTIVE, POLL_SECONDS, Context, Rule, WaitRejected, WaitStore,
+                        create_wait_app, parse_after, result_payload, rule_for, run_watch, validate_rules)
 
 BASE = 'https://tg.example.com'
+SUPPLY, TAMARA, PROJECT = -1001647341166, 6908831108, -1005763750009
+
+
+class File:
+    def __init__(self, name):
+        self.name = name
 
 
 class Msg:
-    def __init__(self, id, out=False, sender_id=7, topic=0):
-        self.id, self.out, self.sender_id, self.topic = id, out, sender_id, topic
+    def __init__(self, chat, id, text='', out=False, sender_id=7, topic=0, reply_to=None, file=None):
+        self.chat, self.id, self.message, self.out, self.sender_id = chat, id, text, out, sender_id
+        self.topic, self.reply_to_msg_id = topic, reply_to
+        self.file = File(file) if file else None
 
 
-def record(m):
-    return {'id': m.id, 'outgoing': m.out}
+class World:
+    """Chats whose messages appear at given clock times."""
 
+    def __init__(self, clock):
+        self.clock, self.timeline, self.fetches, self.history_calls = clock, [], 0, []
 
-def topic_of(m):
-    return m.topic
+    def add(self, at, message):
+        self.timeline.append((at, message))
 
+    def visible(self, chat):
+        return [m for at, m in self.timeline if m.chat == chat and at <= self.clock()]
 
-class FakeClient:
-    def __init__(self, batches):
-        self.batches = batches   # list of message lists returned on successive calls
-        self.calls = []
+    async def get_messages(self, chat, limit, min_id, reverse):
+        self.history_calls.append((chat, min_id))
+        return sorted([m for m in self.visible(chat) if m.id > min_id], key=lambda m: m.id)[:limit]
 
-    async def get_messages(self, chat_id, limit, min_id):
-        self.calls.append((chat_id, min_id))
-        batch = self.batches.pop(0) if self.batches else []
-        return [m for m in batch if m.id > min_id]
+    async def fetch(self, client, chats):
+        self.fetches += 1
+        return {c: max([m.id for m in self.visible(c)], default=0) for c in chats}
 
+    def telegram(self):
+        world = self
 
-def fake_telegram(client):
-    @asynccontextmanager
-    async def telegram():
-        yield client
-    return telegram
+        @asynccontextmanager
+        async def telegram():
+            yield world
+        return telegram
 
 
 class Clock:
@@ -50,123 +64,271 @@ class Clock:
 
     async def sleep(self, seconds):
         self.now += seconds
+        await asyncio.sleep(0)
 
 
-SPEC = {'chat_id': 42, 'topic_id': 0, 'sender_id': 0, 'include_outgoing': False, 'after_message_id': 10}
+def record(m):
+    return {'id': m.id, 'chat_id': m.chat, 'text': m.message, 'sender_name': 'Test', 'outgoing': m.out}
 
 
-class MatchTests(unittest.TestCase):
-    def test_filters(self):
-        self.assertFalse(matches(Msg(10), SPEC, topic_of))           # not newer
-        self.assertTrue(matches(Msg(11), SPEC, topic_of))
-        self.assertFalse(matches(Msg(11, out=True), SPEC, topic_of))  # own message
-        self.assertTrue(matches(Msg(11, out=True), {**SPEC, 'include_outgoing': True}, topic_of))
-        self.assertFalse(matches(Msg(11, sender_id=8), {**SPEC, 'sender_id': 7}, topic_of))
-        self.assertFalse(matches(Msg(11, topic=5), {**SPEC, 'topic_id': 4}, topic_of))
-        self.assertTrue(matches(Msg(11, topic=4), {**SPEC, 'topic_id': 4}, topic_of))
+def make(clock=None, rules_dir=None):
+    clock = clock or Clock()
+    world = World(clock)
+    ctx = Context(world.telegram(), record, lambda m: m.topic, rules_dir, clock.sleep, clock, world.fetch)
+    return clock, world, ctx
 
 
-class PollTests(unittest.IsolatedAsyncioTestCase):
-    async def test_returns_new_incoming_oldest_first(self):
-        client = FakeClient([[Msg(13), Msg(12, out=True), Msg(11)]])
-        found = await check_once(fake_telegram(client), SPEC, record, topic_of)
-        self.assertEqual([m['id'] for m in found], [11, 13])
-        self.assertEqual(client.calls, [(42, 10)])
+def spec(after, rules=None, rules_id=None, **extra):
+    return {'after': {str(c): i for c, i in after.items()}, 'topic_id': 0, 'sender_id': 0,
+            'include_outgoing': False, 'rules': rules, 'rules_id': rules_id, **extra}
 
-    async def test_polls_until_message(self):
-        clock = Clock()
-        client = FakeClient([[], [Msg(12, out=True)], [Msg(12, out=True), Msg(14)]])
-        ticks = []
 
-        async def tick():
-            ticks.append(clock())
-        out = await poll(fake_telegram(client), SPEC, record, topic_of, clock() + 600, tick, clock.sleep, clock)
+# Boris's sample (правила.json) in the connector's format.
+SAMPLE = validate_rules({
+    'default': {'mode': 'filter',
+                'include_strong': ['#мвд', 'мвд', 'сколково', '140826115536', 'проф-с'],
+                'include': ['табель', 'план-факт', 'решетк', 'упд'],
+                'exclude': ['шарья', 'вмз', 'брестская', 'векстрой', 'омк', 'тендер'],
+                'wake_empty_with_file': True},
+    'chats': {str(PROJECT): {'mode': 'all'},
+              str(SUPPLY): {'wake_reply_to': [29012, 29041]}}})
+
+
+class RuleTests(unittest.TestCase):
+    def decide(self, chat, message):
+        return rule_for(SAMPLE, chat).decide(message)[0]
+
+    def test_sample_rules(self):
+        self.assertFalse(self.decide(SUPPLY, Msg(SUPPLY, 1, 'RE: Тендер ВМЗ')))
+        self.assertTrue(self.decide(SUPPLY, Msg(SUPPLY, 2, 'Сколково МВД [ID 140826115536]. Счёт')))
+        self.assertTrue(self.decide(SUPPLY, Msg(SUPPLY, 3, 'ок, принял', reply_to=29041)))
+        self.assertFalse(self.decide(SUPPLY, Msg(SUPPLY, 4, 'ок, принял', reply_to=1)))
+        self.assertTrue(self.decide(SUPPLY, Msg(SUPPLY, 5, '', file='scan.pdf')))
+        self.assertTrue(self.decide(SUPPLY, Msg(SUPPLY, 6, 'Решётки привезли')))            # ё = е
+        self.assertTrue(self.decide(SUPPLY, Msg(SUPPLY, 7, 'Проф‑С: счёт')))            # any dash
+        self.assertFalse(self.decide(SUPPLY, Msg(SUPPLY, 8, 'УПД для Векстрой')))             # stop beats include
+        self.assertTrue(self.decide(SUPPLY, Msg(SUPPLY, 9, 'УПД МВД для Векстрой')))          # strong beats stop
+        self.assertTrue(self.decide(SUPPLY, Msg(SUPPLY, 10, '', file='Табель_декабрь.xlsx')))
+        self.assertTrue(self.decide(PROJECT, Msg(PROJECT, 11, 'RE: Тендер ВМЗ')))            # mode all
+        self.assertTrue(self.decide(TAMARA, Msg(TAMARA, 12, 'Табель за неделю')))           # default rule
+
+    def test_regex_senders_and_no_rules(self):
+        rule = Rule(validate_rules({'default': {'mode': 'filter', 'include': [r're:\bсч[её]т\s*№\s*\d+'],
+                                                'wake_senders': [99]}})['default'])
+        self.assertTrue(rule.decide(Msg(1, 1, 'Счет № 15'))[0])
+        self.assertFalse(rule.decide(Msg(1, 2, 'счетчик'))[0])
+        self.assertTrue(rule.decide(Msg(1, 3, 'что угодно', sender_id=99))[0])
+        self.assertTrue(rule_for(None, 1).decide(Msg(1, 4, 'что угодно'))[0])
+
+    def test_validation(self):
+        for bad in [{'default': {'mode': 'some'}}, {'default': {'trigger': []}}, {'chats': {'abc': {}}},
+                    {'default': {'include': ['re:(']}}, {'default': {'include': 'мвд'}}, {'extra': 1},
+                    {'default': {'wake_reply_to': ['1']}}]:
+            with self.assertRaises(ValueError, msg=bad):
+                validate_rules(bad)
+        self.assertEqual(validate_rules({'chats': {-5: {'mode': 'all'}}})['chats'], {'-5': {'mode': 'all'}})
+
+    def test_parse_after(self):
+        self.assertEqual(parse_after('-100:5,7:9'), {-100: 5, 7: 9})
+        self.assertEqual(parse_after('{"-100": 5}'), {-100: 5})
+        self.assertEqual(parse_after(''), {})
+
+
+class WatchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_one_wait_on_several_chats_skips_and_wakes(self):
+        clock, world, ctx = make()
+        world.add(1003, Msg(SUPPLY, 101, 'RE: Тендер ВМЗ'))
+        world.add(1003, Msg(SUPPLY, 102, 'свой', out=True))
+        world.add(1006, Msg(TAMARA, 51, 'Табель за неделю'))
+        world.add(1009, Msg(SUPPLY, 103, 'Сколково МВД. Счёт'))
+        out = await run_watch(ctx, spec({SUPPLY: 100, TAMARA: 50, PROJECT: 10}, SAMPLE), clock() + 600)
         self.assertEqual(out['status'], 'message')
-        self.assertEqual([m['id'] for m in out['messages']], [14])
-        self.assertEqual(len(client.calls), 3)
-        self.assertEqual(clock() - 1000.0, 2 * POLL_SECONDS)
+        self.assertEqual(list(out['by_chat']), [TAMARA])
+        self.assertEqual([s['id'] for s in out['skipped']], [101])
+        self.assertEqual(out['skipped'][0]['reason'], 'stop: вмз')
+        self.assertEqual(out['cursors'], {SUPPLY: 102, TAMARA: 51, PROJECT: 10})
+        payload = result_payload(spec({SUPPLY: 100, TAMARA: 50, PROJECT: 10}), out)
+        self.assertEqual(payload['last_message_ids'], {str(SUPPLY): 102, str(TAMARA): 51, str(PROJECT): 10})
+        self.assertEqual([m['id'] for m in payload['messages']], [51])
+        self.assertNotIn('last_message_id', payload)
+        self.assertIn('set_wait_rules', payload['next'])
+        # history is read only for chats whose newest id moved
+        self.assertNotIn(PROJECT, [c for c, _ in world.history_calls])
 
-    async def test_timeout(self):
-        clock = Clock()
-        out = await poll(fake_telegram(FakeClient([])), SPEC, record, topic_of, clock() + 10, None, clock.sleep, clock)
-        self.assertEqual(out, {'status': 'timeout', 'messages': []})
-        payload = result_payload(SPEC, out)
-        self.assertEqual(payload['last_message_id'], 10)
+    async def test_single_chat_keeps_old_shape_and_timeout(self):
+        clock, world, ctx = make()
+        out = await run_watch(ctx, spec({42: 10}), clock() + 10)
+        payload = result_payload(spec({42: 10}), out)
+        self.assertEqual((payload['status'], payload['chat_id'], payload['last_message_id']), ('timeout', 42, 10))
+        world.add(clock() + 3, Msg(42, 11, 'привет'))
+        out = await run_watch(ctx, spec({42: 10}), clock() + 600)
+        self.assertEqual(result_payload(spec({42: 10}), out)['last_message_id'], 11)
+
+    async def test_waits_share_one_poll_per_tick(self):
+        clock, world, ctx = make()
+        world.add(1030, Msg(1, 5, 'x'))
+        world.add(1030, Msg(2, 5, 'y'))
+        a = asyncio.ensure_future(run_watch(ctx, spec({1: 0, 2: 0}), clock() + 600))
+        b = asyncio.ensure_future(run_watch(ctx, spec({2: 0, 3: 0}), clock() + 600))
+        c = asyncio.ensure_future(run_watch(ctx, spec({1: 0}), clock() + 600))
+        await asyncio.gather(a, b, c)
+        self.assertLessEqual(world.fetches, 30 // POLL_SECONDS + 3)   # ~one request per tick, not per wait
 
     async def test_rate_limit_is_waited_out(self):
-        clock = Clock()
+        clock, world, ctx = make()
+        world.add(1000, Msg(42, 11, 'x'))
+        calls = []
 
-        class Limited(FakeClient):
-            async def get_messages(self, chat_id, limit, min_id):
-                if not self.calls:
-                    self.calls.append('limited')
-                    raise ValueError('Telegram rate limit: retry after 5 seconds')
-                return await super().get_messages(chat_id, limit, min_id)
-        out = await poll(fake_telegram(Limited([[Msg(11)]])), SPEC, record, topic_of, clock() + 60,
-                         None, clock.sleep, clock)
+        async def limited(client, chats):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ValueError('Telegram rate limit: retry after 5 seconds')
+            return await world.fetch(client, chats)
+        ctx.poller.fetch = limited
+        out = await run_watch(ctx, spec({42: 10}), clock() + 60)
         self.assertEqual(out['status'], 'message')
         self.assertGreaterEqual(clock() - 1000.0, 5)
 
 
 class StoreTests(unittest.TestCase):
-    def test_one_shot_secret(self):
+    def test_limits_replace_and_unopened_urls(self):
         clock = Clock()
         store = WaitStore(BASE, clock)
-        wait_id, url, deadline = store.create(SPEC, 5)
-        self.assertTrue(url.startswith(f'{BASE}/wait/{wait_id}/'))
+        for _ in range(30):
+            store.create(spec({1: 0}), 60)
+        self.assertEqual(len(store.waits), 30)
+        first, _, _ = store.create(spec({2: 0}), 60, replace_key='mvd')
+        second, _, _ = store.create(spec({2: 0}), 60, replace_key='mvd')
+        self.assertNotIn(first, store.waits)
+        self.assertIn(second, store.waits)
+        while len(store.waits) < MAX_ACTIVE:
+            store.create(spec({1: 0}), 60)
+        with self.assertRaises(ValueError):
+            store.create(spec({1: 0}), 60)
+        clock.now += CLAIM_SECONDS + 1                    # nobody opened these URLs
+        self.assertEqual(store.listing(), [])
+
+    def test_one_shot_secret_and_cancel_all(self):
+        clock = Clock()
+        store = WaitStore(BASE, clock)
+        wait_id, url, _ = store.create(spec({42: 10}), 5)
         secret = url.rsplit('/', 1)[1]
         with self.assertRaises(WaitRejected):
             store.claim(wait_id, 'x' * 43)
-        self.assertEqual(store.claim(wait_id, secret)['chat_id'], 42)
+        self.assertEqual(store.claim(wait_id, secret)['spec']['after'], {'42': 10})
         with self.assertRaises(WaitRejected) as again:
             store.claim(wait_id, secret)
         self.assertEqual(again.exception.status, 409)
         self.assertNotIn(secret, json.dumps(store.waits))
-
-    def test_expiry_and_limits(self):
-        clock = Clock()
-        store = WaitStore(BASE, clock)
-        wait_id, url, _ = store.create(SPEC, 1)
-        clock.now += 61
-        with self.assertRaises(WaitRejected) as expired:
-            store.claim(wait_id, url.rsplit('/', 1)[1])
-        self.assertEqual(expired.exception.status, 410)
+        store.create(spec({1: 0}), 5)
+        self.assertEqual(len(store.cancel('all')), 2)
         with self.assertRaises(ValueError):
-            store.create(SPEC, 0)
+            store.create(spec({1: 0}), 0)
         with self.assertRaises(ValueError):
-            WaitStore(None).create(SPEC, 5)
+            WaitStore(None).create(spec({1: 0}), 5)
 
 
 class AppTests(unittest.IsolatedAsyncioTestCase):
-    async def call(self, app, path, method='GET'):
+    async def call(self, app, path, query=b'', disconnect=None):
         sent = []
+        first = [True]
 
         async def receive():
+            if first[0]:
+                first[0] = False
+                return {'type': 'http.request', 'body': b'', 'more_body': False}
+            if disconnect:
+                await disconnect.wait()
+            else:
+                await asyncio.Event().wait()
             return {'type': 'http.disconnect'}
 
         async def send(message):
             sent.append(message)
-        await app({'type': 'http', 'method': method, 'path': path}, receive, send)
+        await app({'type': 'http', 'method': 'GET', 'path': path, 'query_string': query}, receive, send)
         body = b''.join(m.get('body', b'') for m in sent[1:])
-        return sent[0]['status'], json.loads(body), sent
+        return sent[0]['status'], (json.loads(body) if body.strip() else None), sent
 
-    async def test_long_poll_returns_message_with_keepalive(self):
-        clock = Clock()
+    async def test_long_poll_with_keepalive_then_url_is_spent(self):
+        clock, world, ctx = make()
         store = WaitStore(BASE, clock)
-        _, url, _ = store.create(SPEC, 10)
-        batches = [[]] * 10 + [[Msg(15)]]
-        app = create_wait_app(store, fake_telegram(FakeClient(list(batches))), record, topic_of, clock.sleep, clock)
+        _, url, _ = store.create(spec({42: 10}), 10)
+        world.add(1040, Msg(42, 15, 'ответ'))
+        app = create_wait_app(store, ctx)
         status, payload, sent = await self.call(app, url[len(BASE):])
-        self.assertEqual(status, 200)
-        self.assertEqual(payload['status'], 'message')
-        self.assertEqual(payload['last_message_id'], 15)
-        self.assertTrue(any(m.get('body') == b' ' for m in sent))       # keep-alive went out
-        status, payload, _ = await self.call(app, url[len(BASE):])      # second use refused
-        self.assertEqual(status, 409)
+        self.assertEqual((status, payload['status'], payload['last_message_id']), (200, 'message', 15))
+        self.assertTrue(any(m.get('body') == b' ' for m in sent))
+        self.assertEqual(store.waits, {})                                   # slot freed at once
+        status, _, _ = await self.call(app, url[len(BASE):])
+        self.assertEqual(status, 404)
+
+    async def test_client_disconnect_frees_the_slot(self):
+        clock, world, ctx = make()
+        store = WaitStore(BASE, clock)
+        _, url, _ = store.create(spec({42: 10}), 300)
+        gone = asyncio.Event()
+        task = asyncio.ensure_future(self.call(create_wait_app(store, ctx), url[len(BASE):], disconnect=gone))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        self.assertEqual(len(store.running), 1)
+        gone.set()
+        await task
+        self.assertEqual((store.waits, store.running), ({}, {}))
+        self.assertEqual(sum(ctx.poller.active.values()), 0)
+
+    async def test_cancel_answers_the_connected_client(self):
+        clock, world, ctx = make()
+        store = WaitStore(BASE, clock)
+        wait_id, url, _ = store.create(spec({42: 10}), 300)
+        task = asyncio.ensure_future(self.call(create_wait_app(store, ctx), url[len(BASE):]))
+        for _ in range(5):
+            await asyncio.sleep(0)
+        store.cancel(wait_id)
+        status, payload, _ = await task
+        self.assertEqual(payload['status'], 'cancelled')
+
+    async def test_subscription_is_reusable_keeps_cursors_and_survives_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'subs.json'
+            clock, world, ctx = make()
+            store = WaitStore(BASE, clock, path)
+            sub_id, url, _ = store.subscribe(spec({1: 10, 2: 20}), 24)
+            app = create_wait_app(store, ctx)
+            world.add(1003, Msg(2, 21, 'первое'))
+            status, payload, _ = await self.call(app, url[len(BASE):], b'minutes=5')
+            self.assertEqual((payload['status'], payload['last_message_ids']), ('message', {'1': 10, '2': 21}))
+            restarted = WaitStore(BASE, clock, path)                   # service restart
+            self.assertEqual(restarted.waits[sub_id]['spec']['after'], {'1': 10, '2': 21})
+            app = create_wait_app(restarted, ctx)
+            world.add(clock() + 3, Msg(1, 11, 'второе'))
+            status, payload, _ = await self.call(app, url[len(BASE):], b'minutes=5')
+            self.assertEqual([m['id'] for m in payload['messages']], [11])
+            status, payload, _ = await self.call(app, url[len(BASE):], b'minutes=1')
+            self.assertEqual(payload['status'], 'timeout')
+            status, payload, _ = await self.call(app, url[len(BASE):], b'minutes=1&after=1:10')   # re-read
+            self.assertEqual([m['id'] for m in payload['messages']], [11])
+            restarted.cancel(sub_id)
+            self.assertEqual(json.loads(path.read_text()), {})
+            status, _, _ = await self.call(app, url[len(BASE):])
+            self.assertEqual(status, 404)
+
+    async def test_saved_rules_apply(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock, world, ctx = make(rules_dir=tmp)
+            ctx.save_rules('mvd', SAMPLE)
+            store = WaitStore(BASE, clock)
+            _, url, _ = store.create(spec({SUPPLY: 100}, rules_id='mvd'), 10)
+            world.add(1003, Msg(SUPPLY, 101, 'RE: Тендер ВМЗ'))
+            world.add(1006, Msg(SUPPLY, 102, 'ок', reply_to=29041))
+            status, payload, _ = await self.call(create_wait_app(store, ctx), url[len(BASE):])
+            self.assertEqual([m['id'] for m in payload['messages']], [102])
+            self.assertEqual([s['id'] for s in payload['skipped']], [101])
+            with self.assertRaises(ValueError):
+                ctx.rules_path('../etc')
 
     async def test_bad_path(self):
-        app = create_wait_app(WaitStore(BASE), None, record, topic_of)
-        status, payload, _ = await self.call(app, '/wait/nope')
+        clock, world, ctx = make()
+        status, payload, _ = await self.call(create_wait_app(WaitStore(BASE), ctx), '/wait/nope')
         self.assertEqual(status, 404)
 
 

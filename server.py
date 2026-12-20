@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.35.0'
+SERVICE_VERSION = '1.35.1'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -267,8 +267,10 @@ async def checked_entity(client, chat_id, expected_chat):
     return entity, record
 
 
-async def mutate_once(request_id, payload, operation):
-    """Persist intent before a Telegram mutation, and return completed receipts on retry."""
+async def mutate_once(request_id, payload, operation, prepare=None):
+    """Persist intent before a Telegram mutation, and return completed receipts on retry.
+    prepare() makes the reads that must come first; operation gets its result. If it fails, nothing was
+    sent and the request_id stays free, so the same call can simply be repeated."""
     if not re.fullmatch(r'[A-Za-z0-9_-]{8,100}', request_id):
         raise ValueError('request_id must contain 8–100 letters, digits, hyphens or underscores')
     payload_hash = hashlib.sha256(json.dumps(payload).encode()).hexdigest()
@@ -282,9 +284,10 @@ async def mutate_once(request_id, payload, operation):
             if previous[1] is None:
                 raise ValueError('Previous send outcome is uncertain; inspect chat history before any resend')
             return {**json.loads(previous[1]), 'duplicate_prevented': True}
+        prepared = (await prepare(),) if prepare else ()
         database.execute('INSERT INTO sends VALUES (?,?,NULL)', (request_id,payload_hash))
         database.commit()
-        receipt = await operation()
+        receipt = await operation(*prepared)
         database.execute('UPDATE sends SET receipt=? WHERE request_id=?',(json.dumps(receipt),request_id))
         database.commit()
         return receipt
@@ -636,9 +639,11 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
     async with telegram() as client:
         entity, record = await checked_entity(client, chat_id, expected_chat)
         topic, reply_to = await prepare_topic_send(client, entity, chat_id, topic_id, reply_to_message_id)
-        async def send():
-            when = parse_schedule(schedule_at) if schedule_at else None
-            formatting = await input_mentions(client, entity, specs, verify_membership=True) if specs else []
+        async def prepare():
+            return (parse_schedule(schedule_at) if schedule_at else None,
+                    await input_mentions(client, entity, specs, verify_membership=True) if specs else [])
+        async def send(prepared):
+            when, formatting = prepared
             fallback = None
             if kind:
                 try:
@@ -710,7 +715,7 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
             payload += ['animate_signature', animate_signature_minutes]
         if silent:
             payload += ['silent']
-        return await mutate_once(request_id, payload, send)
+        return await mutate_once(request_id, payload, send, prepare)
 
 
 @mcp.tool(annotations=WRITE)

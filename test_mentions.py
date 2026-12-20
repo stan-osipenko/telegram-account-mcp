@@ -35,16 +35,21 @@ class Fake:
         self.user = types.User(id=77, first_name='Анна', username=None, phone=None, access_hash=123456789)
         self.sent = self.edits = self.membership_checks = 0
         self.last_kwargs = None
+        self.people, self.full_chat_requests, self.flood = {}, 0, False
         self.current = message('old')
         self.reject_member = self.reject_cache = self.drop_entities = self.cross_chat = False
     def is_connected(self): return True
     async def get_entity(self, ref):
+        if isinstance(ref, list):
+            self.name_lookups = getattr(self, 'name_lookups', 0) + 1
+            return [self.people[r.user_id] if r.user_id in self.people else await self.get_entity(r) for r in ref]
         if ref == CHAT: return self.group
         if isinstance(ref, types.InputPeerUser) and ref.user_id == 77: return self.user
         raise ValueError('unavailable')
     async def get_input_entity(self, ref):
         assert isinstance(ref, types.PeerUser), 'must not look up a phone or username'
         if self.reject_cache: raise ValueError('not cached')
+        if ref.user_id in self.people: return types.InputPeerUser(ref.user_id, 5)
         assert ref.user_id == 77
         return types.InputPeerUser(77, self.user.access_hash)
     async def get_messages(self, entity, ids): return self.current
@@ -77,8 +82,10 @@ class Fake:
             return NS(participant=types.ChannelParticipant(user_id=77, date=datetime.now(timezone.utc)))
         if isinstance(req, functions.messages.GetScheduledMessagesRequest): return NS(messages=[self.current])
         if isinstance(req, functions.messages.GetFullChatRequest):
+            self.full_chat_requests += 1
+            if self.flood: raise errors.FloodWaitError(request=None, capture=12)
             if self.reject_member: return NS(full_chat=NS(participants=types.ChatParticipantsForbidden(chat_id=500)))
-            return NS(full_chat=NS(participants=NS(participants=[NS(user_id=77)])))
+            return NS(full_chat=NS(participants=NS(participants=[NS(user_id=i) for i in (77, *self.people)])))
         raise AssertionError(type(req).__name__)
 
 
@@ -160,6 +167,31 @@ class MentionTests(unittest.IsolatedAsyncioTestCase):
         self.fake.reject_member = True
         with self.assertRaisesRegex(ValueError, 'does not expose'):
             await mt.input_mentions(self.fake, basic, [MENTION], verify_membership=True)
+
+    async def test_eight_mentions_in_a_basic_group_read_the_member_list_once(self):
+        basic = types.Chat(id=500, title='Basic', photo=types.ChatPhotoEmpty(), participants_count=9,
+                           date=datetime.now(timezone.utc), version=1)
+        self.fake.people = {i: types.User(id=i, first_name=f'U{i}', access_hash=5) for i in range(1, 9)}
+        specs = [{'user_id': i, 'expected_user': f'U{i}', 'offset': i * 3, 'length': 2} for i in range(1, 9)]
+        result = await mt.input_mentions(self.fake, basic, specs, verify_membership=True)
+        self.assertEqual([e.user_id.user_id for e in result], list(range(1, 9)))
+        self.assertEqual((self.fake.full_chat_requests, self.fake.name_lookups), (1, 1))
+
+    async def test_flood_before_the_send_keeps_the_request_id_free(self):
+        self.fake.group = types.Chat(id=500, title='Isolated', photo=types.ChatPhotoEmpty(), participants_count=1,
+                                     date=datetime.now(timezone.utc), version=1)
+        send = lambda: server.send_message(CHAT, 'Isolated', TEXT, 'flood-before-send', mentions=[MENTION])
+        with patch.object(server, 'checked_entity', self.checked):
+            self.fake.flood = True
+            with self.assertRaises(errors.FloodWaitError): await send()
+            self.assertEqual(self.fake.sent, 0)
+            self.fake.flood = False
+            self.assertTrue((await send())['mentions_verified'])
+            self.assertTrue((await send())['duplicate_prevented'])
+        self.assertEqual((self.fake.sent, self.fake.full_chat_requests), (1, 2))  # a receipt needs no new reads
+
+    async def checked(self, client, chat_id, expected):
+        return self.fake.group, {'chat_id': chat_id, 'name': expected}
 
     async def test_send_verifies_entities_and_retry_is_deduplicated(self):
         first = await server.send_message(CHAT, 'Isolated', TEXT, 'mention-send-test', mentions=[MENTION])

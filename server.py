@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.35.1'
+SERVICE_VERSION = '1.36.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()

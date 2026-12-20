@@ -3,9 +3,15 @@
 The only HTTP entry is a one-shot upload: begin_attachment_upload returns an upload_url carrying a
 single-use secret bound to that upload_id (15 minutes). A client with a shell sends the bytes with
 `curl -T file <upload_url>`, so the file never passes through the model's context. Size and SHA-256
-are checked as before; base64 append stays for clients without a shell."""
+are checked as before; base64 append stays for clients without a shell.
+
+A file that was sent gives its space back: the bytes stay for SENT_GRACE after the last send, so the same
+upload_id can go to several chats, and leave earlier, oldest first, when a new upload needs the room.
+metadata.json stays until RETENTION, so a repeated request_id still gets its receipt."""
 import asyncio
 import base64
+from collections import Counter
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
@@ -13,6 +19,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import sqlite3
 import time
 import uuid
 
@@ -28,6 +35,8 @@ MAX_FILE = 32 * 1024 * 1024
 MAX_CHUNK = 196608
 MAX_RESERVED = 256 * 1024 * 1024
 RETENTION = 7 * 86400
+SENT_GRACE = 3600
+SENDING = Counter()  # upload folders being sent right now; shared by every UploadStore of the process
 UPLOAD_LOCK = asyncio.Lock()
 TOKEN_TTL = 15 * 60
 UPLOAD_PATH = re.compile(r'/upload/([0-9a-f]{32})/([A-Za-z0-9_-]{32,64})')
@@ -87,17 +96,7 @@ class UploadStore:
         if len(mime_type) > 150 or '\n' in mime_type or '\r' in mime_type:
             raise ValueError('Invalid MIME type')
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        reserved = 0
-        for folder in self.directory.iterdir():
-            if not folder.is_dir():
-                continue
-            meta = json.loads((folder / 'metadata.json').read_text())
-            if time.time() - meta['created_at'] > RETENTION:
-                shutil.rmtree(folder)
-            else:
-                reserved += meta['size']
-        if reserved + size > MAX_RESERVED:
-            raise ValueError('Private upload quota exceeded; temporary uploads expire after seven days')
+        self.make_room(size)
         upload_id = uuid.uuid4().hex
         folder = self.location(upload_id)
         folder.mkdir(mode=0o700)
@@ -116,6 +115,110 @@ class UploadStore:
         (folder / 'data').touch(mode=0o600)
         return result
 
+    def sweep(self):
+        """Drop expired uploads and the bytes of files sent over SENT_GRACE ago.
+        Returns [(folder, meta)] of the uploads that still take space."""
+        held, now = [], time.time()
+        for folder in self.directory.iterdir() if self.directory.is_dir() else ():
+            if not folder.is_dir():
+                continue
+            meta = json.loads((folder / 'metadata.json').read_text())
+            busy = SENDING[str(folder)]
+            if now - meta['created_at'] > RETENTION and not busy:
+                shutil.rmtree(folder)
+            elif meta.get('freed_at'):
+                continue
+            elif meta.get('sent_at') and now - meta['sent_at'] >= SENT_GRACE and not busy:
+                self.free(folder, meta)
+            else:
+                held.append((folder, meta))
+        return held
+
+    def free(self, folder, meta):
+        meta['freed_at'] = time.time()
+        self.save(folder, meta)
+        (folder / 'data').unlink(missing_ok=True)
+
+    def make_room(self, size):
+        held = self.sweep()
+        used = sum(meta['size'] for _, meta in held)
+        sent = [item for item in held if item[1].get('sent_at') and not SENDING[str(item[0])]]
+        for folder, meta in sorted(sent, key=lambda item: item[1]['sent_at']):
+            if used + size <= MAX_RESERVED:
+                break
+            self.free(folder, meta)
+            held.remove((folder, meta))
+            used -= meta['size']
+        if used + size <= MAX_RESERVED:
+            return
+        left, when = used, None
+        for _, meta in sorted(held, key=lambda item: item[1]['created_at']):
+            left, when = left - meta['size'], meta['created_at'] + RETENTION
+            if left + size <= MAX_RESERVED:
+                break
+        raise ValueError(
+            f'Private upload quota exceeded: {used / 2**20:.1f} of {MAX_RESERVED / 2**20:.0f} MiB is taken by '
+            f'{len(held)} uploads that were not sent, {max(0, MAX_RESERVED - used) / 2**20:.1f} MiB is free, '
+            f'this file needs {size / 2**20:.1f} MiB. A file gives its space back once it is sent with send_file; '
+            f'unsent uploads expire after seven days, enough room for this file at '
+            f"{datetime.fromtimestamp(when, timezone.utc):%Y-%m-%d %H:%M} UTC")
+
+    def for_send(self, upload_id):
+        """verified(), but (None, meta) when the bytes are gone after a send: a repeated request_id must
+        still reach its receipt. deliver() refuses any new send of such an upload."""
+        folder, meta = self.metadata(upload_id)
+        return (None, meta) if meta.get('freed_at') else self.verified(upload_id)
+
+    async def deliver(self, upload_id, mutate_once, request_id, payload, send):
+        """Run the send through mutate_once; a confirmed one starts the SENT_GRACE countdown."""
+        folder = self.location(upload_id)
+        async def still_stored():
+            self.verified(upload_id)
+        SENDING[str(folder)] += 1
+        try:
+            receipt = await mutate_once(request_id, payload, lambda _: send(), prepare=still_stored)
+        finally:
+            SENDING[str(folder)] -= 1
+            if not SENDING[str(folder)]:
+                del SENDING[str(folder)]
+        try:  # the message is out: bookkeeping must not turn it into an error
+            _, meta = self.metadata(upload_id)
+            if not (meta.get('sent_at') and receipt.get('duplicate_prevented')):
+                meta['sent_at'] = time.time()
+                self.save(folder, meta)
+            asyncio.get_running_loop().call_later(SENT_GRACE + 1, self.sweep)
+        except (OSError, ValueError):
+            pass
+        return receipt
+
+    def recover_sent(self, receipts):
+        """At start: mark uploads whose send is in the receipts but not in their metadata (sent before
+        1.36.0, or the process stopped in between). Only an unambiguous match: one upload with this
+        SHA-256, and a receipt with its name and size dated after the upload."""
+        if not Path(receipts).is_file():
+            return
+        database = sqlite3.connect(receipts)
+        try:
+            rows = database.execute('SELECT receipt FROM sends WHERE receipt IS NOT NULL').fetchall()
+        except sqlite3.OperationalError:
+            return
+        finally:
+            database.close()
+        sent = {}
+        for (text,) in rows:
+            row = json.loads(text)
+            if isinstance(row, dict) and row.get('sent') is True and row.get('sha256') and row.get('date'):
+                key = row['sha256'], row.get('size'), row.get('filename')
+                sent[key] = max(sent.get(key, 0), datetime.fromisoformat(row['date']).timestamp())
+        held = self.sweep()
+        copies = Counter(meta['sha256'] for _, meta in held)
+        for folder, meta in held:
+            when = sent.get((meta['sha256'], meta['size'], meta['filename']), 0)
+            if not meta.get('sent_at') and copies[meta['sha256']] == 1 and when >= meta['created_at']:
+                meta['sent_at'] = when
+                self.save(folder, meta)
+        self.sweep()
+
     def append(self, upload_id, offset, encoded):
         if offset < 0 or len(encoded) > (MAX_CHUNK+2)//3*4:
             raise ValueError('Chunk exceeds 196608 bytes or offset is invalid')
@@ -126,6 +229,7 @@ class UploadStore:
         if not 1 <= len(data) <= MAX_CHUNK:
             raise ValueError('Chunk must contain 1–196608 decoded bytes')
         folder, meta = self.metadata(upload_id)
+        self.refuse_freed(meta)
         path = folder / 'data'
         received = path.stat().st_size
         if offset < received:
@@ -190,8 +294,15 @@ class UploadStore:
         return {'upload_id':upload_id, 'received_bytes':received, 'ready_to_send':True,
                 'sha256_verified':True}
 
+    @staticmethod
+    def refuse_freed(meta):
+        if meta.get('freed_at'):
+            raise ValueError('This file was already sent and its temporary copy is gone, nothing was sent now. Forward '
+                             'the sent message with forward_messages, or upload the file again for a new upload_id')
+
     def verified(self, upload_id):
         folder, meta = self.metadata(upload_id)
+        self.refuse_freed(meta)
         path = folder / 'data'
         if path.stat().st_size != meta['size'] or hashlib.sha256(path.read_bytes()).hexdigest() != meta['sha256']:
             raise ValueError('Upload is incomplete or SHA-256 does not match; no file was sent')
@@ -277,6 +388,7 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
     from admin_tools import require_message_chat
     from topics import prepare_topic_send, verify_topic
     store = UploadStore(private / 'uploads', upload_base)
+    store.recover_sent(private / 'sent-receipts.sqlite3')
     stage = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
 
     @mcp.tool(annotations=read)
@@ -342,6 +454,7 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
         (`curl -T FILE upload_url`): one request, the file never enters your context. The URL works
         once, for 15 minutes, for this upload only. Then call send_file with the upload_id.
         Without a shell, append base64 chunks with append_attachment_upload instead.
+        Unsent uploads are kept for seven days; all of them together may take 256 MiB.
         For a file already in Telegram use forward_messages instead of downloading and uploading it."""
         async with UPLOAD_LOCK:
             return store.begin(filename, size, sha256, mime_type)
@@ -362,6 +475,8 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
         """Send a NEW uploaded file only with user authorization. Verify recipient via get_chat;
         complete begin_attachment_upload/append_attachment_upload first. Preserves original bytes
         and filename as a Telegram document. Same request_id prevents duplicate sends on retry.
+        The same upload_id can go to several chats (a new request_id each): the bytes stay for an hour
+        after the last send, less if new uploads need the room. Later use forward_messages.
         To forward an existing Telegram attachment, use forward_messages directly.
         Optional topic_id (from list_topics; 1 = General) posts into that forum topic; a
         reply_to_message_id must then be in the same topic. The topic is read back and verified.
@@ -383,13 +498,13 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
             raise ValueError('Caption must be at most 1024 characters')
         work_chat_guard.check(instance.CONFIG, chat_id, '', request_id, is_file=True,
                               caption=caption, has_reply=bool(reply_to_message_id))
-        path, meta = store.verified(upload_id)
+        path, meta = store.for_send(upload_id)
         if send_as == 'photo' and not meta['mime_type'].startswith('image/'):
             raise ValueError("send_as='photo' needs an image file")
         if send_as == 'video' and not meta['mime_type'].startswith('video/'):
             raise ValueError("send_as='video' needs a video file with mime_type video/mp4")
-        video = mp4_video_info(path) if send_as == 'video' else None
-        if send_as == 'video' and not video:
+        video = mp4_video_info(path) if send_as == 'video' and path else None
+        if send_as == 'video' and path and not video:
             raise ValueError("send_as='video' could not read duration and size; send an MP4 (H.264/AAC)")
         if as_voice and meta['mime_type'] not in ('audio/ogg', 'audio/opus'):
             raise ValueError('as_voice needs an OGG/Opus file with mime_type audio/ogg')
@@ -454,6 +569,6 @@ def register_attachment_tools(mcp, private, telegram, checked_entity, mutate_onc
                 payload += ['format', mode]
             if silent:
                 payload += ['silent']
-            return await mutate_once(request_id, payload, send)
+            return await store.deliver(upload_id, mutate_once, request_id, payload, send)
 
     return store

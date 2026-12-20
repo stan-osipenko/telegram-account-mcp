@@ -93,7 +93,7 @@ class MutationTests(unittest.IsolatedAsyncioTestCase):
         async def checked(client,chat_id,expected):
             if expected != str(chat_id): raise ValueError('identity mismatch')
             return SimpleNamespace(noforwards=False),{'chat_id':chat_id}
-        async def mutate(key,payload,operation): return await operation()
+        async def mutate(key,payload,operation,prepare=None): return await operation(*((await prepare(),) if prepare else ()))
         with tempfile.TemporaryDirectory() as directory:
             register_attachment_tools(Registry(),Path(directory),telegram,checked,mutate,server.READ,server.WRITE)
             forward=tools['forward_messages']
@@ -124,9 +124,9 @@ class MutationTests(unittest.IsolatedAsyncioTestCase):
         async def telegram(): yield client
         async def checked(client,chat_id,expected):
             return SimpleNamespace(),{'chat_id':chat_id}
-        async def mutate(key,payload,operation):
+        async def mutate(key,payload,operation,prepare=None):
             calls.append(payload)
-            return await operation()
+            return await operation(*((await prepare(),) if prepare else ()))
         data = b'OggS-fake-opus'
         digest = hashlib.sha256(data).hexdigest()
         with tempfile.TemporaryDirectory() as directory:
@@ -169,8 +169,8 @@ class MutationTests(unittest.IsolatedAsyncioTestCase):
         async def telegram(): yield client
         async def checked(client,chat_id,expected):
             return SimpleNamespace(),{'chat_id':chat_id}
-        async def mutate(key,payload,operation):
-            return await operation()
+        async def mutate(key,payload,operation,prepare=None):
+            return await operation(*((await prepare(),) if prepare else ()))
         data = b'\x89PNG-fake'
         with tempfile.TemporaryDirectory() as directory:
             register_attachment_tools(Registry(),Path(directory),telegram,checked,mutate,server.READ,server.WRITE)
@@ -204,9 +204,9 @@ class MutationTests(unittest.IsolatedAsyncioTestCase):
         async def telegram(): yield client
         async def checked(client,chat_id,expected):
             return SimpleNamespace(),{'chat_id':chat_id}
-        async def mutate(key,payload,operation):
+        async def mutate(key,payload,operation,prepare=None):
             calls.append(('payload', payload))
-            return await operation()
+            return await operation(*((await prepare(),) if prepare else ()))
         def box(kind, body): return struct.pack('>I4s', 8 + len(body), kind) + body
         mvhd = box(b'mvhd', b'\0' * 4 + struct.pack('>IIII', 0, 0, 1000, 78000) + b'\0' * 80)
         tkhd = box(b'tkhd', b'\0' * 4 + b'\0' * 72 + struct.pack('>II', 1080 << 16, 1920 << 16))

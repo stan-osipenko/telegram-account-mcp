@@ -33,8 +33,11 @@ class OwnerBotTests(unittest.IsolatedAsyncioTestCase):
         data.write_bytes(b'%PDF-1')
 
         class Store:
-            def verified(self, upload_id):
+            def for_send(self, upload_id):
                 return data, {'filename': 'a.pdf', 'mime_type': 'application/pdf'}
+
+            async def deliver(self, upload_id, mutate_once, request_id, payload, send):
+                return await mutate_once(request_id, payload, send)
         return owner_bot.register_owner_bot_tool(FastMCP('t'), self.private, Store(), once, None,
                                                  httpx.MockTransport(handle))
 

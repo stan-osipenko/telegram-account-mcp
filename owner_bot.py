@@ -76,7 +76,7 @@ def register_owner_bot_tool(mcp, private, store, mutate_once, write, transport=N
         data = {'chat_id': str(cfg['owner_id']), 'disable_notification': json.dumps(bool(silent))}
         if mode == 'html':
             data['parse_mode'] = 'HTML'
-        path, meta = store.verified(upload_id) if upload_id else (None, None)
+        path, meta = store.for_send(upload_id) if upload_id else (None, None)
 
         async def send():
             if path:
@@ -90,6 +90,9 @@ def register_owner_bot_tool(mcp, private, store, mutate_once, write, transport=N
                     **data, 'text': text, 'link_preview_options': '{"is_disabled": true}'}, None, transport)
             return {'sent': True, 'from_bot': (sent.get('from') or {}).get('username'),
                     'bot_message_id': sent['message_id'], 'text': sent.get('text') or sent.get('caption') or ''}
-        return await mutate_once(request_id, ['notify_owner', text, mode, bool(silent), upload_id], send)
+        payload = ['notify_owner', text, mode, bool(silent), upload_id]
+        if upload_id:
+            return await store.deliver(upload_id, mutate_once, request_id, payload, send)
+        return await mutate_once(request_id, payload, send)
 
     return notify_owner

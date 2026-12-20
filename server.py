@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.34.0'
+SERVICE_VERSION = '1.35.0'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -104,7 +104,8 @@ mcp = FastMCP(CONFIG['name'], stateless_http=True, json_response=True,
               'Resolve the exact chat with list_chats/get_chat before sending. '
               'For forwarding existing files use forward_messages directly on the VPS; do not download '
               'and re-upload them. Use view_attachment for images, '
-              'read_attachment for raw file bytes, and begin_attachment_upload/append_attachment_upload/'
+              'begin_attachment_download to save any other file to your disk with curl (read_attachment returns '
+              'base64 and is only for clients without a shell), and begin_attachment_upload/append_attachment_upload/'
               'send_file for new files; for a file at an HTTPS link (e.g. ElevenLabs speech) use '
               'upload_attachment_from_url (convert=voice for voice messages) instead of base64 chunks. '
               'Reads do not mark messages read. '
@@ -365,7 +366,7 @@ async def get_status() -> dict:
                                  'topic_id_parameter': ['read_messages', 'search_messages',
                                                         'send_message', 'send_file'],
                                  'message_field': 'topic_id'},
-                'file_operations': ['read_attachment', 'view_attachment', 'forward_messages',
+                'file_operations': ['begin_attachment_download', 'read_attachment', 'view_attachment', 'forward_messages',
                                     'begin_attachment_upload', 'append_attachment_upload',
                                     'upload_attachment_from_url', 'send_file']}
 
@@ -550,8 +551,10 @@ async def get_message(chat_id: int, message_id: int) -> dict:
 @mcp.tool(annotations=READ)
 async def read_attachment(chat_id: int, message_id: int, offset: int = 0,
                           chunk_size: int = 196608) -> dict:
-    """Retrieve attachment bytes as bounded base64 chunks. Reassemble in order to recover the file.
-    Stores a private VPS cache, never serves a public URL. Maximum file size is 32 MiB.
+    """Retrieve attachment bytes as bounded base64 chunks, for clients WITHOUT a shell. With a shell call
+    begin_attachment_download instead: its curl command saves the file to your disk and no base64 enters
+    your context. This tool cannot write to your disk: it has no out_dir or path parameter, and unknown
+    parameters are ignored. Reassemble chunks in order to recover the file. Stores a private VPS cache. Maximum file size is 32 MiB.
     chunk_size must be 1–196608 bytes. For viewing images use view_attachment, for videos view_video; for forwarding
     any existing attachment use forward_messages without downloading it."""
     if offset < 0 or not 1 <= chunk_size <= 196608:
@@ -568,6 +571,9 @@ async def read_attachment(chat_id: int, message_id: int, offset: int = 0,
         size = path.stat().st_size
         return {'filename': message.file.name, 'mime_type': message.file.mime_type,
                 'size': size, 'offset': offset, 'next_offset': offset+len(data) if offset+len(data)<size else None,
+                **({'save_to_disk': 'Have a shell? begin_attachment_download(chat_id, message_id) gives a curl '
+                                    'command that saves the file to your disk without base64.'}
+                   if offset == 0 and upload_base_url(PRIVATE, CONFIG) else {}),
                 'base64': base64.b64encode(data).decode()}
 
 
@@ -898,6 +904,9 @@ async def edit_rich_message(chat_id: int, expected_chat: str, message_id: int, e
 from attachments import create_upload_app, register_attachment_tools, upload_base_url
 UPLOAD_APP = create_upload_app(register_attachment_tools(
     mcp, PRIVATE, telegram, checked_entity, mutate_once, READ, WRITE, upload_base_url(PRIVATE, CONFIG)))
+from downloads import PREFIX as DOWNLOAD_PREFIX, register_download_tool
+begin_attachment_download, DOWNLOAD_APP = register_download_tool(
+    mcp, PRIVATE, telegram, READ, upload_base_url(PRIVATE, CONFIG))
 from attachments import UploadStore
 from reply_wait import register_reply_wait_tools
 begin_reply_wait, wait_for_reply, WAIT_APP = register_reply_wait_tools(
@@ -954,6 +963,9 @@ if __name__ == '__main__':
         if scope['type'] == 'lifespan':
             async with lifespan(None):
                 await app(scope, receive, send)
+            return
+        if scope['type'] == 'http' and scope['path'].startswith(DOWNLOAD_PREFIX):
+            await DOWNLOAD_APP(scope, receive, send)  # authorized by the secret in the path
             return
         if scope['type'] == 'http' and scope['path'].startswith('/upload/'):
             await UPLOAD_APP(scope, receive, send)  # authorized by its single-use secret, not the bearer

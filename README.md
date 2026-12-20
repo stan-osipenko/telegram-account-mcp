@@ -9,7 +9,7 @@ It is built for daily, real use by one owner. Safety checks are part of each too
 | Area | Tools |
 |---|---|
 | Reading | `list_chats`, `get_chat`, `read_messages`, `search_messages`, `get_message`, `get_chat_members`, `search_people`, `get_message_readers`, `list_topics` |
-| Files | `read_attachment`, `view_attachment` (native image content), `forward_messages`, `begin_attachment_upload` → `curl -T file upload_url` (one-shot URL, 15 min; clients without a shell use base64 `append_attachment_upload`) → `send_file` (also `as_voice=true` for voice messages); `upload_attachment_from_url` lets the VPS download a file from an allowlisted HTTPS link (ElevenLabs and Google Drive links by default: with `private/gdrive.conf` — an rclone config whose remote `gdrive` has scope `drive` (Stan's account, full access), rclone installed — any file that account can read, otherwise files shared “anyone with the link”; more via `url_upload_hosts` in `instance.json`), optionally `convert="voice"` → OGG/Opus |
+| Files | `begin_attachment_download` → `curl -o file download_url` (15 min, up to 3 requests; clients without a shell use base64 `read_attachment`), `view_attachment` (native image content), `forward_messages`, `begin_attachment_upload` → `curl -T file upload_url` (one-shot URL, 15 min; clients without a shell use base64 `append_attachment_upload`) → `send_file` (also `as_voice=true` for voice messages); `upload_attachment_from_url` lets the VPS download a file from an allowlisted HTTPS link (ElevenLabs and Google Drive links by default: with `private/gdrive.conf` — an rclone config whose remote `gdrive` has scope `drive` (Stan's account, full access), rclone installed — any file that account can read, otherwise files shared “anyone with the link”; more via `url_upload_hosts` in `instance.json`), optionally `convert="voice"` → OGG/Opus |
 | Writing | `send_message` (scheduled sends, mentions without usernames, also together with markdown/html links, forum topics, `parse_mode` plain/markdown/html, and `rich_markdown`/`rich_html` for Telegram rich messages with tables, headings, lists, quotes and code blocks), `send_rich_message` (the same from JSON blocks: heading, paragraph, table, list, quote, code, divider; optional plain-text fallback), `edit_message` (also `rich_markdown`/`rich_html`: turns a message into a rich one or rewrites a rich one in place), `edit_rich_message` (the same from JSON blocks, same message ID, no new notification), `delete_messages`, `set_reaction`, `pin_message` |
 | Waiting for answers | `begin_reply_wait` → run `curl wait_url` (background in Claude Code, foreground in Codex): the VPS checks the chat every ~3 s and the command returns within seconds of a new message (one-shot URL, up to 6 h, no model time while waiting); `wait_for_reply` blocks up to 55 s for clients without a shell |
 | Dialog state | `mark_chat_unread`, `mark_read`. Reads never mark anything as read |
@@ -38,6 +38,16 @@ curl -sS --fail-with-body -T card.png 'https://tg.example.com/upload/<upload_id>
 ```
 
 Then `send_file(upload_id=..., send_as='photo' | 'video' | 'document')`. The URL works once, for 15 minutes, for that upload only, and needs no connector credentials. The server checks the declared size and SHA-256 and counts the file against the same upload quota. The reverse proxy must pass `/upload/*` to the backend with a body limit of at least 32 MiB (see `deploy/Caddyfile.example`). `upload_url` is built from `public_url`, `private/public-host` or the first host in `allowed_hosts`; without any of them only the base64 path is offered.
+
+### Getting files out of Telegram
+
+`begin_attachment_download(chat_id, message_id)` is the mirror of the upload: it returns `download_url`, `sha256` and a ready `download_command`, so the file lands on the assistant's disk and no base64 enters its context:
+
+```bash
+curl -fsS --retry 2 --retry-all-errors -o "attachment_123.xlsx" "https://tg.example.com/upload/get/<id>/<secret>"
+```
+
+The URL works for 15 minutes and up to 3 requests, needs no connector credentials and is dropped by a restart. It lives under `/upload/`, so the reverse proxy needs no new route. The name in the command is built from the message id: the sender's filename never reaches the shell.
 
 ### Waiting for an answer without spending model time
 

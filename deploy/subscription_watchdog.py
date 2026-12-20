@@ -13,16 +13,25 @@ Config (private, outside the repo):
      "instances": [{"name": "Boris_VPS_tg",
                     "subscriptions": "/path/private/wait-subscriptions.json",
                     "notify": [111, 222]}]}           # Telegram user ids that have started the bot
+An entry of "notify" may also be a chat (a forum topic, a group the bot is not in). It is posted silently
+by a connector instance on this host, from that instance's account:
+    {"chat_id": -100123, "expected_chat": "Agents", "topic_id": 12,
+     "service": "/path/to/instance", "signature": "VPS check"}
+If that connector is down, the message waits in the state file and is retried for a day.
 State (what was already reported) is kept next to the config. Standard library only.
 """
 import datetime as dt
+import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 import urllib.parse
 import urllib.request
 
+RETRY_SECONDS = 86400       # how long an undelivered chat message is retried
 SLACK_SECONDS = 120          # a connection may outlive its planned end by this much
 MOSCOW = dt.timezone(dt.timedelta(hours=3))
 
@@ -91,17 +100,51 @@ def send(token, chat_id, text):
         return False
 
 
+def send_to_chat(target, text, created, run=subprocess.run):
+    """Post through the instance's rpc.py. The same request_id on a retry never posts twice."""
+    if target.get('signature'):
+        text = f"{text}\n\n{target['signature']}"
+    seed = f"{target['chat_id']}:{target.get('topic_id', 0)}:{created}:{text}"
+    arguments = {'chat_id': target['chat_id'], 'expected_chat': target['expected_chat'], 'text': text,
+                 'topic_id': target.get('topic_id', 0), 'silent': True,
+                 'request_id': 'sub-watchdog-' + hashlib.sha256(seed.encode()).hexdigest()[:24]}
+    try:
+        done = run([f"{target['service']}/.venv/bin/python", 'rpc.py', 'send_message'], cwd=target['service'],
+                   input=json.dumps(arguments), capture_output=True, text=True, timeout=90,
+                   env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+        if done.returncode == 0:
+            return True
+        print(f"send to chat {target['chat_id']} failed: {done.stdout[-300:]}", file=sys.stderr)
+    except (OSError, subprocess.SubprocessError) as error:
+        print(f"send to chat {target['chat_id']} failed: {type(error).__name__}", file=sys.stderr)
+    return False
+
+
+def deliver(messages, pending, now, to_person, to_chat):
+    """Send everything; return the chat messages that still have to be delivered."""
+    queue = [p for p in pending if now - p['created'] < RETRY_SECONDS]
+    for recipients, text in messages:
+        for target in recipients:
+            if isinstance(target, dict):
+                queue.append({'target': target, 'text': text, 'created': now})
+            else:
+                to_person(target, text)
+    return [p for p in queue if not to_chat(p['target'], p['text'], p['created'])]
+
+
 def main(config_path):
     config_path = Path(config_path)
     config = json.loads(config_path.read_text())
     state_path = config_path.with_name(config_path.stem + '-state.json')
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
-    messages = check(config['instances'], state, time.time(), lambda p: json.loads(Path(p).read_text()))
-    if messages:
+    pending = state.pop('_pending', [])
+    now = time.time()
+    messages = check(config['instances'], state, now, lambda p: json.loads(Path(p).read_text()))
+    if messages or pending:
         token = bot_token(config['bot_env'])
-        for recipients, text in messages:
-            for chat_id in recipients:
-                send(token, chat_id, text)
+        left = deliver(messages, pending, now, lambda who, text: send(token, who, text), send_to_chat)
+        if left:
+            state['_pending'] = left
     state_path.write_text(json.dumps(state))
 
 

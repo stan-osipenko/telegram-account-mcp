@@ -1,6 +1,8 @@
 """deploy/subscription_watchdog.py: alert once when nobody listens to a subscription, note when back."""
 import importlib.util
+import json
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 
 spec = importlib.util.spec_from_file_location('subscription_watchdog',
@@ -46,6 +48,29 @@ class WatchdogTests(unittest.TestCase):
         out = self.run_check({'a': sub(alert_after_minutes=0, seen=0),
                               'b': sub(deadline=NOW - 1, seen=0)}, state)
         self.assertEqual((out, state), ([], {'Boris_VPS_tg:old': NOW - 99}))
+
+    def test_chat_target_waits_for_the_connector_and_people_get_it_once(self):
+        chat, people, posted = {'chat_id': -5, 'topic_id': 12}, [], []
+        down = lambda target, text, created: False
+        left = watchdog.deliver([([1, chat], 'alert')], [], NOW, lambda who, text: people.append(who), down)
+        self.assertEqual((people, [p['text'] for p in left]), ([1], ['alert']))
+        left = watchdog.deliver([], left, NOW + 120, None, lambda *args: posted.append(args) or True)
+        self.assertEqual((left, posted), ([], [(chat, 'alert', NOW)]))
+        old = [{'target': chat, 'text': 'x', 'created': NOW - watchdog.RETRY_SECONDS - 1}]
+        self.assertEqual(watchdog.deliver([], old, NOW, None, down), [])
+
+    def test_chat_post_is_silent_in_the_topic_with_a_stable_request_id(self):
+        calls = []
+        def run(command, **options):
+            calls.append((command, json.loads(options['input'])))
+            return SimpleNamespace(returncode=0, stdout='')
+        target = {'chat_id': -5, 'expected_chat': 'Agents', 'topic_id': 12, 'service': '/srv/x', 'signature': 'VPS'}
+        for _ in range(2):
+            self.assertTrue(watchdog.send_to_chat(target, 'alert', NOW, run))
+        self.assertEqual(calls[0], calls[1])
+        command, sent = calls[0]
+        self.assertEqual(command, ['/srv/x/.venv/bin/python', 'rpc.py', 'send_message'])
+        self.assertEqual((sent['topic_id'], sent['silent'], sent['text']), (12, True, 'alert\n\nVPS'))
 
 
 if __name__ == '__main__':

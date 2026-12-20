@@ -102,5 +102,26 @@ class FeatureWatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({'get_telegram_updates', 'get_messaging_guide'} <= names)
 
 
+class NotifyTests(unittest.TestCase):
+    def test_note_comes_from_the_bot_and_saved_messages_only_without_one(self):
+        import json, tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        calls = []
+        def run(command, input, **_):
+            calls.append((command[-1], json.loads(input)))
+            return SimpleNamespace(stdout=b'{"is_error": false, "result": {"account_name": "Owner"}}')
+        with tempfile.TemporaryDirectory() as tmp, patch('feature_watch.summary', return_value='news'):
+            private = Path(tmp)
+            fw.notify({}, private, private, run)
+            self.assertEqual([c[0] for c in calls], ['get_status', 'send_message'])
+            (private / 'owner-bot.json').write_text('{"owner_id": 1, "bot_token": "x"}')
+            calls.clear()
+            fw.notify({}, private, private, run)
+            self.assertEqual([c[0] for c in calls], ['notify_owner'])
+            self.assertEqual(calls[0][1]['text'], 'news')
+
+
 if __name__ == '__main__':
     unittest.main()

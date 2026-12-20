@@ -8,7 +8,7 @@ Sources, all public:
 
 The report lives in private/feature-watch.json. The connector serves it through the read-only tool
 get_telegram_updates, so the weekly adoption agent and any assistant can see what is new.
-Nothing here changes code or sends anything except, with --notify, a short note to Saved Messages.
+Nothing here changes code or sends anything except, with --notify, a short note to the owner from their bot.
 """
 import argparse
 from datetime import datetime, timezone
@@ -143,20 +143,25 @@ def public_report(report):
     return {k: v for k, v in report.items() if k != 'schema_items'}
 
 
-def notify(report, here):
+def notify(report, here, private, run=subprocess.run):
+    """From the owner's bot (notify_owner); Saved Messages only on an instance without a bot."""
+    import owner_bot
+    def rpc(tool, arguments):
+        done = run([sys.executable, str(here / 'rpc.py'), tool], input=json.dumps(arguments).encode(),
+                   check=True, cwd=here, capture_output=True)
+        return json.loads(done.stdout)['result']
     text = summary(report)
     request_id = 'feature-watch-' + hashlib.sha256(text.encode()).hexdigest()[:24]
-    status = subprocess.run([sys.executable, str(here / 'rpc.py'), 'get_status'], input=b'{}',
-                            check=True, cwd=here, capture_output=True)
-    owner = json.loads(status.stdout)['result']['account_name']
-    payload = json.dumps({'chat_id': 'me', 'expected_chat': owner, 'text': text, 'request_id': request_id})
-    subprocess.run([sys.executable, str(here / 'rpc.py'), 'send_message'], input=payload.encode(),
-                   check=True, cwd=here, capture_output=True)
+    if owner_bot.config(private):
+        rpc('notify_owner', {'text': text, 'parse_mode': 'plain', 'request_id': request_id})
+    else:
+        owner = rpc('get_status', {})['account_name']
+        rpc('send_message', {'chat_id': 'me', 'expected_chat': owner, 'text': text, 'request_id': request_id})
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--notify', action='store_true', help='send a note to Saved Messages when something is new')
+    parser.add_argument('--notify', action='store_true', help='send the owner a note when something is new')
     args = parser.parse_args()
     here = Path(__file__).resolve().parent
     sys.path.insert(0, str(here))
@@ -171,7 +176,7 @@ def main():
     print(json.dumps({k: report[k] for k in ('checked_at', 'telegram_layer', 'telethon', 'news')}, ensure_ascii=False))
     print(f"missing in Telethon: {report['missing_in_telethon']['count']}")
     if args.notify and report['news'] and previous is not None:
-        notify(report, here)
+        notify(report, here, PRIVATE)
 
 
 def register_feature_watch_tool(mcp, private, read):

@@ -61,7 +61,7 @@ Where a finished background command wakes the assistant (Claude Code), it runs t
 
 ### Keeping up with Telegram
 
-Telegram adds features all the time. `feature_watch.py` runs daily on the server (cron) and compares Telegram's published API schema, the Telegram blog and the latest Telethon release with what this connector has. When something is new it sends a short note to Saved Messages and stores a report that `get_telegram_updates` serves. A weekly adoption agent reads that report, upgrades Telethon or adds a dedicated tool when it is worth it, and adds the feature to `messaging_guide.md`.
+Telegram adds features all the time. `feature_watch.py` runs daily on the server (cron) and compares Telegram's published API schema, the Telegram blog and the latest Telethon release with what this connector has. When something is new it sends the owner a short note from their bot (`notify_owner`; Saved Messages if no bot is configured) and stores a report that `get_telegram_updates` serves. A weekly adoption agent reads that report, upgrades Telethon or adds a dedicated tool when it is worth it, and adds the feature to `messaging_guide.md`.
 
 `get_messaging_guide` serves that guide: which Telegram features to use by default when writing on the owner's behalf (tables for comparisons, in-place edits, reactions instead of empty replies). Assistants read it before writing, so new features appear in everyday messages without a separate request.
 

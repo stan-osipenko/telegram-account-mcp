@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import base64
 from datetime import datetime, timezone
+from decimal import Decimal
 import inspect
 import json
 import re
@@ -147,6 +148,25 @@ def tl_type(name: str):
     return target
 
 
+def whole(name, value):
+    """Целое для поля типа int/long. ID больше 2^53 клиенты на JavaScript округляют, поэтому их
+    передают строкой; число, похожее на округлённое, не отправляем: Telegram молча вернёт «нет такого»."""
+    if isinstance(value, list):
+        return [whole(name, v) for v in value]
+    if isinstance(value, str) and re.fullmatch(r'-?\d{1,19}', value.strip()):
+        return int(value)
+    if type(value) is int and abs(value) > 2 ** 53 and value == int(Decimal(repr(float(value)))):
+        raise ValueError(f'{name}={value} looks rounded by the client (numbers above 2^53 lose digits); '
+                         'pass the exact ID as a string in quotes')
+    return value
+
+
+def exact_ints(cls, params):
+    """Приводит строки к целым только там, где схема метода или типа ждёт int или List[int]."""
+    kinds = {row['name']: row['type'] for row in signature(cls)}
+    return {k: whole(k, v) if re.search(r'\bint\b', kinds.get(k, '')) else v for k, v in params.items()}
+
+
 async def build(client, value):
     """JSON → аргументы Telethon. Спец-формы:
     {"_": "ReactionEmoji", "emoticon": "👍"} — TL-объект; {"_peer": id}, {"_user": id}, {"_channel": id} —
@@ -170,7 +190,8 @@ async def build(client, value):
             return when
     if '_' in value:
         cls = tl_type(value['_'])
-        return cls(**{k: await build(client, v) for k, v in value.items() if k != '_'})
+        fields = exact_ints(cls, {k: v for k, v in value.items() if k != '_'})
+        return cls(**{k: await build(client, v) for k, v in fields.items()})
     return {k: await build(client, v) for k, v in value.items()}
 
 
@@ -274,6 +295,8 @@ def register_raw_tools(mcp, private, telegram, checked_entity, mutate_once, read
         numeric ID or exact @username. Nested: {"_": "TypeName", ...} builds a TL object
         (e.g. {"_": "ReactionEmoji", "emoticon": "👍"}); {"_peer": id}/{"_user": id}/{"_channel": id}
         reference a chat/person; {"_bytes": base64}; {"_date": ISO 8601 with offset}.
+        IDs and access hashes above 2^53 (document_id, access_hash, sticker sets) go as strings in quotes,
+        also inside lists and nested objects: many clients round such numbers.
         READ methods (get*/search*/check*/resolve*) run at once and change nothing.
         WRITE methods (everything else) only after the owner explicitly authorized this exact action:
         confirm_write=true, a unique request_id (reuse on retry; prevents duplicates), and expected_chat
@@ -301,6 +324,7 @@ def register_raw_tools(mcp, private, telegram, checked_entity, mutate_once, read
         if unknown:
             log_call(private, canonical, kind, 'rejected', f'unknown params {sorted(unknown)}', params)
             raise ValueError(f'Unknown parameters {sorted(unknown)}; {canonical} accepts {sorted(allowed)}')
+        params = exact_ints(cls, params)
         for field in PEER_FIELDS:
             if isinstance(params.get(field), str):
                 params[field] = strict_reference(params[field])

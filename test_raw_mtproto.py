@@ -113,6 +113,22 @@ class RawTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('anna', repr(stored))  # values are not logged, only parameter names
         self.assertIn('peer', stored[0][5])
 
+    async def test_big_ids_go_as_strings(self):
+        emoji = 5256105419780174668
+        with patch.object(server, 'CLIENT', Fake()) as client:
+            for ids in ([str(emoji)], [emoji]):
+                await self.invoke('messages.getCustomEmojiDocuments', {'document_id': ids})
+                self.assertEqual(client.calls[-1].document_id, [emoji])
+            await self.invoke('messages.getStickerSet', {'hash': '0', 'stickerset': {
+                '_': 'InputStickerSetID', 'id': '2157930133745303553', 'access_hash': '-1712904318986779941'}})
+            sent = client.calls[-1].stickerset
+            self.assertEqual((sent.id, sent.access_hash), (2157930133745303553, -1712904318986779941))
+            before = len(client.calls)
+            with self.assertRaisesRegex(ValueError, 'string'):    # what a JavaScript client makes of it
+                await self.invoke('messages.getCustomEmojiDocuments', {'document_id': [5256105419780175000]})
+            self.assertEqual(len(client.calls), before)
+        self.assertEqual(raw.exact_ints(types.ReactionEmoji, {'emoticon': '123'}), {'emoticon': '123'})
+
     async def test_bare_word_peer_rejected(self):
         fake = Fake()
         with patch.object(server, 'CLIENT', fake):

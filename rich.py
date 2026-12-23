@@ -46,18 +46,22 @@ def block_record(block):
             if hasattr(item, 'text'):
                 items.append(rich_text(item.text))
             else:
-                items.append(' '.join(block_text(b) for b in getattr(item, 'blocks', [])))
+                inner = record_to_markdown([block_record(b) for b in getattr(item, 'blocks', [])])
+                items.append(' '.join(line.strip() for line in inner.splitlines() if line.strip()))
         return {'type': name, 'items': items}
     nested = getattr(block, 'blocks', None)
     if isinstance(nested, list):
-        return {'type': name, 'blocks': [block_record(b) for b in nested]}
+        title = block_text(block)
+        return {'type': name, 'blocks': [block_record(b) for b in nested], **({'text': title} if title else {})}
     return {'type': name, 'text': block_text(block)}
 
 
 def block_text(block):
     for attr in ('text', 'title', 'caption'):
         value = getattr(block, attr, None)
-        if value is not None and not isinstance(value, (types.PageCaption,)):
+        if isinstance(value, types.PageCaption):    # of a photo, video, file
+            value = value.text
+        if value is not None:
             return rich_text(value)
     return ''
 
@@ -163,7 +167,10 @@ async def full_rich(client, entity, message):
     rich = getattr(message, 'rich_message', None)
     if rich and getattr(rich, 'part', False):
         try:
-            message.rich_message = await client(fn.messages.GetRichMessageRequest(entity, message.id))
+            result = await client(fn.messages.GetRichMessageRequest(entity, message.id))
+            full = next((m.rich_message for m in getattr(result, 'messages', None) or []
+                         if m.id == message.id and getattr(m, 'rich_message', None)), None)
+            message.rich_message = full or rich
         except Exception:
             pass  # Keep the partial content; the record marks it as partial.
     return message
@@ -189,7 +196,7 @@ def record_to_markdown(blocks):
         elif kind == 'Divider':
             out.append('---')
         elif 'blocks' in b:
-            out.append(record_to_markdown(b['blocks']))
+            out.append('\n\n'.join(x for x in (b.get('text'), record_to_markdown(b['blocks'])) if x))
         else:
             out.append(b.get('text', ''))
     return '\n\n'.join(x for x in out if x)

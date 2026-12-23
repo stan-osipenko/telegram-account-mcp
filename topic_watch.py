@@ -32,6 +32,7 @@ import httpx
 from telethon import events
 
 import exchange_rules as er
+from rich import message_text
 from topics import message_topic_id
 
 log = logging.getLogger('topic_watch')
@@ -50,7 +51,7 @@ def normalize(msg) -> dict:
     name = ' '.join(filter(None, [getattr(sender, 'first_name', None), getattr(sender, 'last_name', None)])) \
         or getattr(sender, 'title', None) or str(msg.sender_id)
     return {'id': msg.id, 'sender_id': msg.sender_id, 'name': name, 'username': getattr(sender, 'username', None),
-            'text': msg.message or '', 'date': msg.date,
+            'text': message_text(msg), 'date': msg.date,
             'entities': [{'type': type(e).__name__, 'offset': e.offset, 'length': e.length} for e in (msg.entities or [])]}
 
 

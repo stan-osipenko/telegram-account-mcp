@@ -34,6 +34,8 @@ import secrets
 import time
 from urllib.parse import parse_qs
 
+from rich import full_rich, message_text
+
 POLL_SECONDS = 3
 KEEPALIVE_SECONDS = 20
 MAX_WAIT_MINUTES = 360
@@ -164,7 +166,7 @@ class Rule:
             return True, 'sender'
         if getattr(message, 'reply_to_msg_id', None) in self.reply_to:
             return True, 'reply'
-        text = getattr(message, 'message', None) or ''
+        text = message_text(message)             # a rich message has an empty plain text
         file = getattr(message, 'file', None)
         haystack = normalize(text + ' ' + (getattr(file, 'name', None) or ''))
         if term := self.hit('include_strong', haystack):
@@ -263,6 +265,9 @@ async def run_watch(ctx, spec, deadline, tick=None):
                     async with ctx.telegram() as client:
                         messages = await client.get_messages(chat, limit=FETCH_LIMIT, min_id=cursors[chat],
                                                              reverse=True)
+                        for message in messages:         # long rich messages arrive cut
+                            if message and basic_match(message, spec, ctx.topic_of):
+                                await full_rich(client, chat, message)
                     for message in sorted((m for m in messages if m and m.id > cursors[chat]), key=lambda m: m.id):
                         cursors[chat] = message.id
                         if not basic_match(message, spec, ctx.topic_of):

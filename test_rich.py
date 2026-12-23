@@ -174,11 +174,32 @@ class RichTests(unittest.IsolatedAsyncioTestCase):
         class Reader(Fake):
             async def __call__(self, request):
                 self.requests.append(request)
-                return STORED
+                return NS(messages=[NS(id=5, rich_message=STORED)])   # messages.Messages, as Telegram answers
         fake, message = Reader(), NS(id=5, rich_message=partial)
         await rich.full_rich(fake, 77, message)
         self.assertIs(message.rich_message, STORED)
         self.assertIsInstance(fake.requests[0], functions.messages.GetRichMessageRequest)
+
+    async def test_partial_rich_stays_when_telegram_returns_nothing(self):
+        partial = types.RichMessage(blocks=[types.PageBlockParagraph(types.TextPlain('часть'))], photos=[], documents=[], part=True)
+
+        class Reader(Fake):
+            async def __call__(self, request):
+                return NS(messages=[])
+        message = NS(id=5, message='', rich_message=partial)
+        await rich.full_rich(Reader(), 77, message)
+        self.assertEqual(rich.message_text(message), 'часть')
+
+    def test_no_text_is_lost_in_nested_blocks(self):
+        plain = types.TextPlain
+        nested = types.PageBlockList([types.PageListItemText(plain('внутри списка'))])
+        message = NS(message='', rich_message=types.RichMessage(photos=[], documents=[], blocks=[
+            types.PageBlockDetails(blocks=[types.PageBlockParagraph(plain('скрытый текст'))], title=plain('Агенту МВД')),
+            types.PageBlockList([types.PageListItemBlocks([types.PageBlockParagraph(plain('пункт')), nested])]),
+            types.PageBlockPhoto(photo_id=1, caption=types.PageCaption(plain('подпись фото'), types.TextEmpty()))]))
+        text = rich.message_text(message)
+        for part in ('Агенту МВД', 'скрытый текст', 'пункт', 'внутри списка', 'подпись фото'):
+            self.assertIn(part, text)
 
     def test_parse_mode_of_points_to_rich_tools(self):
         with self.assertRaisesRegex(ValueError, 'edit_message only'):

@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from telethon.tl import types
+
 from reply_wait import (CLAIM_SECONDS, MAX_ACTIVE, POLL_SECONDS, Context, Rule, WaitRejected, WaitStore,
                         create_wait_app, parse_after, result_payload, rule_for, run_watch, validate_rules)
 
@@ -24,6 +26,15 @@ class Msg:
         self.chat, self.id, self.message, self.out, self.sender_id = chat, id, text, out, sender_id
         self.topic, self.reply_to_msg_id = topic, reply_to
         self.file = File(file) if file else None
+
+
+def rich_msg(chat, id, *paragraphs, part=None):
+    """As Telegram stores rich messages: the plain text is empty."""
+    message = Msg(chat, id)
+    message.rich_message = types.RichMessage(
+        blocks=[types.PageBlockParagraph(types.TextConcat([types.TextBold(types.TextPlain(p)), types.TextPlain('.')]))
+                for p in paragraphs], photos=[], documents=[], part=part)
+    return message
 
 
 class World:
@@ -120,6 +131,17 @@ class RuleTests(unittest.TestCase):
         self.assertTrue(rule.decide(Msg(1, 3, 'что угодно', sender_id=99))[0])
         self.assertTrue(rule_for(None, 1).decide(Msg(1, 4, 'что угодно'))[0])
 
+    def test_rich_messages_are_filtered_by_their_text(self):
+        rule = Rule(validate_rules({'default': {'mode': 'filter', 'include': ['агенту мвд', 'табель'],
+                                                'include_strong': ['срочно'], 'exclude': ['тендер']}})['default'])
+        self.assertEqual(rule.decide(rich_msg(1, 1, 'Агенту МВД', 'проверьте'))[1], 'include: агенту мвд')
+        self.assertEqual(rule.decide(rich_msg(1, 2, 'Табель', 'Тендер'))[1], 'stop: тендер')
+        self.assertEqual(rule.decide(rich_msg(1, 3, 'Срочно', 'Тендер'))[1], 'strong: срочно')
+        self.assertEqual(rule.decide(rich_msg(1, 4, 'прочее'))[1], 'no trigger')
+        with_file = rich_msg(1, 5, 'прочее')
+        with_file.file = File('scan.pdf')
+        self.assertFalse(rule.decide(with_file)[0])          # it does have text
+
     def test_validation(self):
         for bad in [{'default': {'mode': 'some'}}, {'default': {'trigger': []}}, {'chats': {'abc': {}}},
                     {'default': {'include': ['re:(']}}, {'default': {'include': 'мвд'}}, {'extra': 1},
@@ -154,6 +176,20 @@ class WatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('set_wait_rules', payload['next'])
         # history is read only for chats whose newest id moved
         self.assertNotIn(PROJECT, [c for c, _ in world.history_calls])
+
+    async def test_word_in_the_cut_part_of_a_long_rich_message_wakes(self):
+        clock, world, ctx = make()
+        requests = []
+
+        async def call(self, request):
+            requests.append(request)
+            return type('Messages', (), {'messages': [rich_msg(42, 11, 'начало', 'Агенту МВД')]})()
+        World.__call__ = call
+        self.addCleanup(delattr, World, '__call__')
+        world.add(1003, rich_msg(42, 11, 'начало', part=True))
+        rules = validate_rules({'default': {'mode': 'filter', 'include': ['агенту мвд']}})
+        out = await run_watch(ctx, spec({42: 10}, rules), clock() + 60)
+        self.assertEqual((out['status'], len(requests)), ('message', 1))
 
     async def test_single_chat_keeps_old_shape_and_timeout(self):
         clock, world, ctx = make()

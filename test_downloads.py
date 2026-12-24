@@ -1,11 +1,16 @@
 """One-shot download_url: an attachment goes to the assistant's disk by curl. No network."""
 from contextlib import asynccontextmanager
+import asyncio
 import hashlib
+import os
 from pathlib import Path
 import tempfile
 import time
 from types import SimpleNamespace
 import unittest
+
+import downloads
+import video
 from unittest.mock import patch
 
 from downloads import MAX_TRIES, PREFIX, TOKEN_TTL, register_download_tool, safe_name
@@ -81,12 +86,86 @@ class DownloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(safe_name(7, 'a.`id`'), 'attachment_7')
 
     async def test_limits_and_no_public_address(self):
-        self.message.file.size = 33 * 1024 * 1024
+        self.message.file.size = 201 * 1024 * 1024
         with self.assertRaises(ValueError):
             await self.begin()
         self.tool, _ = self.register(None)
         with self.assertRaises(ValueError):
             await self.begin()
+
+    def big(self, parts):
+        """Files above 1000 bytes count as big; `parts` are blocks, exceptions or events, in order."""
+        outer, self.locked, self.offsets = self, False, []
+        class Client:
+            async def get_messages(self, chat_id, ids):
+                return outer.message
+            async def iter_download(self, message, offset, request_size):
+                outer.assertFalse(outer.locked)
+                outer.offsets.append(offset)
+                while parts:
+                    part = parts.pop(0)
+                    if isinstance(part, Exception):
+                        raise part
+                    if isinstance(part, asyncio.Event):
+                        await part.wait()
+                    else:
+                        yield part
+        @asynccontextmanager
+        async def telegram():
+            self.locked = True
+            try:
+                yield Client()
+            finally:
+                self.locked = False
+        self.telegram = telegram
+        self.tool, self.app = self.register(BASE)
+        limit = patch.object(downloads, 'SMALL_FILE', 1000)
+        limit.start()
+        self.addCleanup(limit.stop)
+
+    async def test_big_file_is_fetched_without_the_lock_and_resumes_after_a_pause(self):
+        pause = RuntimeError('flood')
+        pause.seconds = 0
+        self.big([DATA[:4096], pause, DATA[4096:]])
+        with patch('downloads.asyncio.sleep'):
+            result = await self.begin()
+        self.assertEqual((result['status'], result['sha256']), ('ready', hashlib.sha256(DATA).hexdigest()))
+        self.assertEqual(self.offsets, [0, 4096])
+
+    async def test_slow_big_file_is_reported_and_then_joined(self):
+        gate = asyncio.Event()
+        self.big([DATA[:4096], gate, DATA[4096:]])
+        with patch.object(downloads, 'BIG_WAIT', 0.05):
+            first = await self.begin()
+            self.assertEqual(first['status'], 'downloading')
+            self.assertNotIn('download_url', first)
+            gate.set()
+            self.assertEqual((await self.begin())['status'], 'ready')
+        self.assertEqual(self.offsets, [0])
+
+    async def test_failed_big_file_leaves_nothing_and_can_be_repeated(self):
+        parts = [DATA[:4096]]
+        self.big(parts)
+        with self.assertRaisesRegex(ValueError, 'Telegram sent 4096 of'):
+            await self.begin()
+        self.assertEqual(list((self.private / 'attachments').iterdir()), [])
+        parts.append(DATA)
+        self.assertEqual((await self.begin())['status'], 'ready')
+
+    async def test_big_file_needs_free_disk_space(self):
+        self.big([DATA])
+        with patch('downloads.shutil.disk_usage', return_value=SimpleNamespace(free=len(DATA))):
+            with self.assertRaisesRegex(ValueError, 'disk space'):
+                await self.begin()
+
+    def test_make_room_deletes_only_the_oldest_and_spares_running_downloads(self):
+        now = time.time()
+        for name, age in (('run.part', 60), ('old', 50), ('new', 10), ('dead.part', 9000)):
+            (self.private / name).write_bytes(b'x' * 10)
+            os.utime(self.private / name, (now - age, now - age))
+        with patch.object(video, 'CACHE_LIMIT', 40):
+            video.make_room(self.private, 20)
+        self.assertEqual({p.name for p in self.private.iterdir()}, {'run.part', 'new'})
 
 
 if __name__ == '__main__':

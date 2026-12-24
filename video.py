@@ -8,29 +8,46 @@ import asyncio
 import hashlib
 import io
 import json
+import time
 from fractions import Fraction
 
 from mcp.server.fastmcp import Image
 
 MAX_FILE = 32 * 1024 * 1024
 CACHE_LIMIT = 256 * 1024 * 1024
+PART_LIFE = 3600         # an unfinished download younger than this may still be running, s
 MAX_SHEETS = 3
 TILE_LONG = 320          # long side of one tile on a sheet, px
 FULL_LONG = 1920         # long side of the at_seconds frame, px
 DECODE_TIMEOUT = 240
 
 
-async def cached_attachment(private, client, message, chat_id, message_id):
-    """Download the attachment once into private/attachments and return its path."""
+def make_room(cache, size):
+    """Delete the oldest cached files until `size` more bytes fit into CACHE_LIMIT. Running downloads stay."""
+    files = sorted(((p.stat(), p) for p in cache.iterdir()), key=lambda item: item[0].st_mtime)
+    total = sum(stat.st_size for stat, _ in files)
+    for stat, old in files:
+        if total + size <= CACHE_LIMIT:
+            break
+        if old.suffix == '.part' and time.time() - stat.st_mtime < PART_LIFE:
+            continue
+        old.unlink(missing_ok=True)
+        total -= stat.st_size
+
+
+def cache_path(private, message, chat_id, message_id):
     cache = private / 'attachments'
     cache.mkdir(mode=0o700, exist_ok=True)
     # Cache identity includes edit date and media identity, so edits cannot return old data.
     identity = f'{chat_id}:{message_id}:{message.edit_date}:{getattr(message.document or message.photo, "id", 0)}'
-    path = cache / hashlib.sha256(identity.encode()).hexdigest()
+    return cache / hashlib.sha256(identity.encode()).hexdigest()
+
+
+async def cached_attachment(private, client, message, chat_id, message_id):
+    """Download the attachment once into private/attachments and return its path."""
+    path = cache_path(private, message, chat_id, message_id)
     if not path.exists():
-        if sum(p.stat().st_size for p in cache.iterdir()) > CACHE_LIMIT:
-            for old in sorted(cache.iterdir(), key=lambda p: p.stat().st_mtime):
-                old.unlink()
+        make_room(path.parent, getattr(message.file, 'size', None) or 0)
         temporary = path.with_suffix('.part')
         await client.download_media(message, file=str(temporary))
         temporary.replace(path)

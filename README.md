@@ -49,6 +49,8 @@ curl -fsS --retry 2 --retry-all-errors -o "attachment_123.xlsx" "https://tg.exam
 
 The URL works for 15 minutes and up to 3 requests, needs no connector credentials and is dropped by a restart. It lives under `/upload/`, so the reverse proxy needs no new route. The name in the command is built from the message id: the sender's filename never reaches the shell.
 
+Files up to 200 MiB are served. Above 32 MiB the server fetches the file in the background, without blocking other calls, and resumes after a Telegram rate limit. If that takes longer than 40 seconds, the tool answers `status: downloading` with the bytes received: call it again with the same arguments until `status` is `ready`. The cache keeps at most 256 MiB, oldest files leave first, and a big file is refused if less than 1 GiB of disk would stay free. `read_attachment` and `view_video` still take files up to 32 MiB.
+
 ### Waiting for an answer without spending model time
 
 An assistant that expects a reply should not re-read the chat on a timer: each check wakes the model. `begin_reply_wait(chat_id, expected_chat)` returns a one-shot `wait_url` and a ready `wait_command`:

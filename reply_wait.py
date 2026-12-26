@@ -413,6 +413,7 @@ class WaitStore:
         elif wait_id in self.running:
             self.stop(wait_id, 'replaced')       # a new connection takes over the subscription
         wait['claimed'] = wait['connected'] = True
+        wait['connection'] = wait.get('connection', 0) + 1   # release() of an older connection is told apart by it
         if wait['kind'] == 'subscription':
             wait['seen'] = self.clock()
             self.save()
@@ -436,9 +437,10 @@ class WaitStore:
     def _log(wait, entry):
         wait['history'] = (wait.get('history') or [])[-(HISTORY_LIMIT - 1):] + [entry]
 
-    def release(self, wait_id, cursors=None, result=None):
+    def release(self, wait_id, cursors=None, result=None, connection=None, started=None):
         """Connection over: a one-shot wait is deleted, a subscription keeps its new cursors and a
-        line in its connection history (when, how long, how it ended) for diagnosing dropped links."""
+        line in its connection history (when, how long, how it ended) for diagnosing dropped links.
+        `connection` is its number from claim(): if a newer one has taken over, only the history changes."""
         wait = self.waits.get(wait_id)
         if not wait:
             return
@@ -446,7 +448,10 @@ class WaitStore:
             del self.waits[wait_id]
             return
         if result:
-            self._log(wait, {'start': wait.get('seen'), 'end': self.clock(), 'result': result})
+            self._log(wait, {'start': wait.get('seen') if started is None else started, 'end': self.clock(), 'result': result})
+        if connection is not None and connection != wait.get('connection'):
+            self.save()
+            return
         wait['connected'] = False
         wait['seen'] = self.clock()
         if cursors:
@@ -569,7 +574,7 @@ def create_wait_app(store, ctx):
         except ValueError:
             await start(400)
             return await finish({'status': 'error', 'error': 'Bad minutes or after'})
-        spec = wait['spec']
+        spec, connection, started = wait['spec'], wait['connection'], wait.get('seen')
         if wait['kind'] == 'subscription':
             spec = {**spec, 'after': {**spec['after'],
                                       **{str(c): i for c, i in after.items() if str(c) in spec['after']}}}
@@ -577,7 +582,16 @@ def create_wait_app(store, ctx):
             store.connected_until(wait_id, deadline)
         else:
             deadline = wait['deadline']
-        await start(200)
+        try:
+            await start(200)
+        except BaseException:                    # the client left before the headers
+            store.release(wait_id, None, 'client disconnected', connection, started)
+            raise
+        if store.waits.get(wait_id) is not wait or wait['connection'] != connection:
+            # cancelled or taken over while the headers were being sent: stop() had no task to stop yet
+            status = 'replaced' if store.waits.get(wait_id) is wait else 'cancelled'
+            store.release(wait_id, None, 'answer sent: ' + status, connection, started)
+            return await finish(result_payload(spec, {'status': status}))
         last = [ctx.clock()]
 
         async def tick():
@@ -612,7 +626,7 @@ def create_wait_app(store, ctx):
             if store.running.get(wait_id) is task:
                 del store.running[wait_id]
             if wait_id in store.waits and store.waits[wait_id] is wait:
-                store.release(wait_id, cursors, ended)
+                store.release(wait_id, cursors, ended, connection, started)
     return app
 
 

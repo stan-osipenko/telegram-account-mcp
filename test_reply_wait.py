@@ -9,6 +9,7 @@ import unittest
 
 from telethon.tl import types
 
+from deploy.subscription_watchdog import silence
 from reply_wait import (CLAIM_SECONDS, MAX_ACTIVE, POLL_SECONDS, Context, Rule, WaitRejected, WaitStore,
                         create_wait_app, parse_after, result_payload, rule_for, run_watch, validate_rules)
 
@@ -377,6 +378,65 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(store.listing()[0]['recent_connections'][-1]['result'], 'client disconnected')
             WaitStore(BASE, clock, path)          # a restart clears a stale "connected"
             self.assertFalse(json.loads(path.read_text())[sub_id]['connected'])
+
+    async def test_replaced_connection_does_not_mark_the_new_one_as_gone(self):
+        clock, world, ctx = make()
+        store = WaitStore(BASE, clock)
+        sub_id, url, _ = store.subscribe(spec({1: 10}), 24, alert_after_minutes=15)
+        app, sub = create_wait_app(store, ctx), store.waits[sub_id]
+        first = asyncio.ensure_future(self.call(app, url[len(BASE):], b'minutes=300'))
+        await asyncio.sleep(0.01)
+        first_start = sub['seen']
+        gone = asyncio.Event()
+        second = asyncio.ensure_future(self.call(app, url[len(BASE):], b'minutes=300', disconnect=gone))
+        self.assertEqual((await first)[1]['status'], 'replaced')
+        self.assertTrue(sub['connected'])
+        self.assertEqual(silence(sub, sub['seen'] + 3600), 0)
+        self.assertTrue(store.listing()[0]['client_connected'])
+        self.assertEqual((sub['history'][0]['start'], sub['history'][0]['result']),
+                         (first_start, 'answer sent: replaced'))
+        gone.set()
+        await second
+        self.assertFalse(sub['connected'])
+        self.assertEqual([h['result'] for h in sub['history']], ['answer sent: replaced', 'client disconnected'])
+
+    async def test_replaced_while_headers_are_being_sent(self):
+        clock, world, ctx = make()
+        store = WaitStore(BASE, clock)
+        sub_id, url, _ = store.subscribe(spec({1: 10}), 24)
+        app, sub = create_wait_app(store, ctx), store.waits[sub_id]
+        hold, sent = asyncio.Event(), []
+
+        async def slow_send(message):
+            sent.append(message)
+            await hold.wait()
+        first = asyncio.ensure_future(app({'type': 'http', 'method': 'GET', 'path': url[len(BASE):],
+                                           'query_string': b'minutes=300'}, asyncio.Event().wait, slow_send))
+        await asyncio.sleep(0.01)
+        gone = asyncio.Event()
+        second = asyncio.ensure_future(self.call(app, url[len(BASE):], b'minutes=300', disconnect=gone))
+        await asyncio.sleep(0.01)
+        running = store.running[sub_id]
+        hold.set()
+        await asyncio.wait_for(first, 2)
+        self.assertEqual(json.loads(sent[-1]['body'])['status'], 'replaced')
+        self.assertIs(store.running[sub_id], running)
+        self.assertTrue(sub['connected'])
+        gone.set()
+        await second
+        self.assertFalse(sub['connected'])
+
+    async def test_client_gone_before_the_headers_is_not_connected(self):
+        clock, world, ctx = make()
+        store = WaitStore(BASE, clock)
+        sub_id, url, _ = store.subscribe(spec({1: 10}), 24)
+
+        async def broken_send(message):
+            raise OSError('gone')
+        with self.assertRaises(OSError):
+            await create_wait_app(store, ctx)({'type': 'http', 'method': 'GET', 'path': url[len(BASE):]},
+                                              asyncio.Event().wait, broken_send)
+        self.assertFalse(store.waits[sub_id]['connected'])
 
     async def test_saved_rules_apply(self):
         with tempfile.TemporaryDirectory() as tmp:

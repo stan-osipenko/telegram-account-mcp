@@ -438,6 +438,23 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
                                               asyncio.Event().wait, broken_send)
         self.assertFalse(store.waits[sub_id]['connected'])
 
+    async def test_restart_counts_silence_from_the_restart_only_for_connected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, clock = Path(tmp) / 'subs.json', Clock()
+            store = WaitStore(BASE, clock, path)
+            on, url, _ = store.subscribe(spec({1: 0}), 24, 'on', alert_after_minutes=15)
+            off, _, _ = store.subscribe(spec({1: 0}), 24, 'off', alert_after_minutes=15)
+            store.claim(on, url.rsplit('/', 1)[1])
+            store.connected_until(on, clock() + 3600)
+            clock.now += 1800
+            WaitStore(BASE, clock, path)
+
+            def quiet(after):
+                saved = json.loads(path.read_text())
+                return [silence(saved[key], clock() + after) for key in (on, off)]
+            self.assertEqual(quiet(0), [0, 1800])
+            self.assertEqual(quiet(900), [900, 2700])
+
     async def test_saved_rules_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
             clock, world, ctx = make(rules_dir=tmp)

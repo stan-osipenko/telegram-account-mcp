@@ -343,6 +343,7 @@ class WaitStore:
             for wait in self.waits.values():
                 if wait.get('connected'):
                     self._log(wait, {'start': wait.get('seen'), 'end': self.clock(), 'result': 'server restarted'})
+                    wait['seen'] = self.clock()   # it was listening until now: silence starts here
                 wait['connected'] = False
             self.save()
 

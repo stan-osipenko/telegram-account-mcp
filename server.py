@@ -21,7 +21,7 @@ from telethon import TelegramClient, utils, functions, types
 from telethon import __version__ as telethon_version
 from telethon.errors import (RPCError, FloodWaitError, MessageNotModifiedError,
                              MessageAuthorRequiredError, MessageEditTimeExpiredError)
-import uvicorn
+from graceful import serve
 from admin_tools import (strict_reference, parse_schedule, check_expected, full_info,
                          require_message_chat, register_admin_tools)
 from mentions import (MentionSpec, normalize_mentions, entity_records, mention_records,
@@ -39,7 +39,7 @@ import topic_watch
 import work_chat_guard
 
 BASE = Path(__file__).resolve().parent
-SERVICE_VERSION = '1.37.2'
+SERVICE_VERSION = '1.37.3'
 unread_mark.ENABLED = bool(CONFIG['auto_unread_mark'])
 LOCK = asyncio.Lock()
 WAIT_LIMIT, HOLD_LIMIT = 90, 300   # seconds; see telegram()
@@ -986,5 +986,5 @@ if __name__ == '__main__':
                 return
         await app(scope, receive, send)
 
-    uvicorn.run(authenticated, host=CONFIG['host'], port=CONFIG['port'], access_log=False,
-                log_level='warning', lifespan='on')
+    serve(authenticated, WAIT_APP.close, host=CONFIG['host'], port=CONFIG['port'], access_log=False,
+          log_level='warning', lifespan='on')

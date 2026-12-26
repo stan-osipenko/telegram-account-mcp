@@ -320,6 +320,8 @@ def result_payload(spec, outcome):
         'message': 'Read what woke you (attachments with view_attachment), act, then start the next wait with '
                    + next_after + '.',
         'timeout': 'Nothing passed the rules. Start the next wait with ' + next_after + '.',
+        'restarting': 'The server is restarting, nothing is lost. Subscription: reconnect to the same URL in '
+                      '15 seconds. One-shot wait: start a new one with ' + next_after + '.',
     }.get(status, 'Read the chats, then start a new wait.')
     if payload['skipped']:
         payload['next'] += ' Check skipped: if something there mattered, extend the rules (set_wait_rules).'
@@ -333,7 +335,7 @@ class WaitStore:
 
     def __init__(self, base_url=None, clock=time.time, path=None):
         self.base_url, self.clock, self.path = base_url, clock, path
-        self.waits, self.running = {}, {}
+        self.waits, self.running, self.closing = {}, {}, False
         if path and Path(path).exists():
             try:
                 self.waits = {k: v for k, v in json.loads(Path(path).read_text()).items()
@@ -400,7 +402,15 @@ class WaitStore:
         self.save()
         return wait_id, url, deadline
 
+    def close(self):
+        """The service is stopping: every connected client gets a complete answer at once."""
+        self.closing = True
+        for wait_id in list(self.running):
+            self.stop(wait_id, 'restarting')
+
     def claim(self, wait_id, secret):
+        if self.closing:
+            raise WaitRejected(503, 'The server is restarting; reconnect in 15 seconds')
         self._prune()
         wait = self.waits.get(wait_id)
         if not wait or not hmac.compare_digest(wait['secret_sha256'],
@@ -588,9 +598,10 @@ def create_wait_app(store, ctx):
         except BaseException:                    # the client left before the headers
             store.release(wait_id, None, 'client disconnected', connection, started)
             raise
-        if store.waits.get(wait_id) is not wait or wait['connection'] != connection:
-            # cancelled or taken over while the headers were being sent: stop() had no task to stop yet
-            status = 'replaced' if store.waits.get(wait_id) is wait else 'cancelled'
+        if store.closing or store.waits.get(wait_id) is not wait or wait['connection'] != connection:
+            # ended while the headers were being sent: stop() had no task to stop yet
+            status = ('cancelled' if store.waits.get(wait_id) is not wait else
+                      'replaced' if wait['connection'] != connection else 'restarting')
             store.release(wait_id, None, 'answer sent: ' + status, connection, started)
             return await finish(result_payload(spec, {'status': status}))
         last = [ctx.clock()]
@@ -628,6 +639,7 @@ def create_wait_app(store, ctx):
                 del store.running[wait_id]
             if wait_id in store.waits and store.waits[wait_id] is wait:
                 store.release(wait_id, cursors, ended, connection, started)
+    app.close = store.close
     return app
 
 
@@ -702,7 +714,7 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
         Filter on the server: rules={...} or rules_id of rules saved with set_wait_rules (see
         get_wait_rules for the format). Messages that do not pass do not end the wait; they come back in
         `skipped` so you can refine the rules. Without rules any incoming message wakes.
-        Output is JSON: status message|timeout|error|cancelled|replaced, messages (each with chat_id),
+        Output is JSON: status message|timeout|error|cancelled|replaced|restarting, messages (each with chat_id),
         by_chat, skipped, last_message_ids (cursors for the next wait; last_message_id for one chat).
         Incoming only unless include_outgoing; sender_id / topic_id narrow it further.
         replace_key: a new wait with the same key cancels the old one (e.g. one key per watcher), so

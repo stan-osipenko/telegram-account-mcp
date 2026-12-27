@@ -43,6 +43,7 @@ MAX_TOOL_SECONDS = 55
 MAX_ACTIVE = 200
 MAX_CHATS = 20
 CLAIM_SECONDS = 900
+ENDED_SECONDS = 86400          # how long a cancelled subscription is remembered for the watchdog
 MAX_SUBSCRIPTION_HOURS = 168
 FETCH_LIMIT = 50
 SKIPPED_LIMIT = 100
@@ -336,16 +337,19 @@ class WaitStore:
     def __init__(self, base_url=None, clock=time.time, path=None):
         self.base_url, self.clock, self.path = base_url, clock, path
         self.waits, self.running, self.closing = {}, {}, False
+        self.ended = {}      # {id: why and when}: the watchdog tells a cancelled subscription from a lost one
         if path and Path(path).exists():
             try:
-                self.waits = {k: v for k, v in json.loads(Path(path).read_text()).items()
-                              if v.get('kind') == 'subscription'}
+                saved = json.loads(Path(path).read_text())
+                self.waits = {k: v for k, v in saved.items() if v.get('kind') == 'subscription'}
+                self.ended = {k: v for k, v in saved.items() if v.get('kind') == 'ended'}
             except (OSError, ValueError):
                 self.waits = {}
             for wait in self.waits.values():
                 if wait.get('connected'):
                     self._log(wait, {'start': wait.get('seen'), 'end': self.clock(), 'result': 'server restarted'})
                     wait['seen'] = self.clock()   # it was listening until now: silence starts here
+                    self._renew(wait)
                 wait['connected'] = False
             self.save()
 
@@ -353,11 +357,18 @@ class WaitStore:
         if self.path:
             subs = {k: v for k, v in self.waits.items() if v['kind'] == 'subscription'}
             temporary = Path(self.path).with_suffix('.tmp')
-            temporary.write_text(json.dumps(subs))
+            temporary.write_text(json.dumps({**subs, **self.ended}))
             temporary.replace(self.path)
+
+    def _renew(self, wait):
+        """A subscription in use never expires: its full lifetime starts again whenever a client connects or
+        leaves. One that nobody uses still expires."""
+        ttl = wait.setdefault('ttl', wait['deadline'] - wait['created'])     # saved before 'ttl' existed
+        wait['deadline'] = max(wait['deadline'], self.clock() + ttl)
 
     def _prune(self):
         now = self.clock()
+        self.ended = {k: e for k, e in self.ended.items() if now - e['at'] < ENDED_SECONDS}
         gone = [k for k, w in self.waits.items()
                 if (w['kind'] == 'wait' and not w['claimed'] and now > w['created'] + CLAIM_SECONDS)
                 or (w['deadline'] < now - 60 and k not in self.running)]
@@ -398,7 +409,8 @@ class WaitStore:
             raise ValueError('alert_after_minutes must be 0 (off) or 5–1440')
         deadline = self.clock() + hours * 3600
         wait_id, url = self._new('subscription', spec, deadline, replace_key)
-        self.waits[wait_id].update(alert_after_minutes=alert_after_minutes, seen=self.clock(), connected_until=0)
+        self.waits[wait_id].update(ttl=hours * 3600, connected_until=0, seen=self.clock(),
+                                   alert_after_minutes=alert_after_minutes)
         self.save()
         return wait_id, url, deadline
 
@@ -427,6 +439,7 @@ class WaitStore:
         wait['connection'] = wait.get('connection', 0) + 1   # release() of an older connection is told apart by it
         if wait['kind'] == 'subscription':
             wait['seen'] = self.clock()
+            self._renew(wait)
             self.save()
         return wait
 
@@ -465,6 +478,7 @@ class WaitStore:
             return
         wait['connected'] = False
         wait['seen'] = self.clock()
+        self._renew(wait)
         if cursors:
             wait['spec']['after'] = {str(c): i for c, i in cursors.items()}
         self.save()
@@ -474,7 +488,8 @@ class WaitStore:
         found = [k for k in keys if k in self.waits]
         for key in found:
             self.stop(key, reason)
-            del self.waits[key]
+            if self.waits.pop(key).get('alert_after_minutes'):
+                self.ended[key] = {'kind': 'ended', 'reason': reason, 'at': self.clock()}
         if found:
             self.save()
         return found
@@ -564,13 +579,16 @@ def create_wait_app(store, ctx):
             await send({'type': 'http.response.body',
                         'body': json.dumps(payload, ensure_ascii=False).encode() + b'\n'})
 
+        async def refuse(status, error):
+            # the code is in the body too: `curl -s` in a watcher does not show the HTTP status
+            await start(status)
+            await finish({'status': 'error', 'code': status, 'error': error})
+
         match = WAIT_PATH.fullmatch(scope.get('path', ''))
         if not match:
-            await start(404)
-            return await finish({'status': 'error', 'error': 'Not found'})
+            return await refuse(404, 'Not found')
         if scope.get('method') not in ('GET', 'POST'):
-            await start(405)
-            return await finish({'status': 'error', 'error': 'Use GET (curl URL)'})
+            return await refuse(405, 'Use GET (curl URL)')
         wait_id = match[1]
         try:
             query = parse_qs((scope.get('query_string') or b'').decode())
@@ -580,11 +598,9 @@ def create_wait_app(store, ctx):
                 raise ValueError
             wait = store.claim(wait_id, match[2])
         except WaitRejected as error:
-            await start(error.status)
-            return await finish({'status': 'error', 'error': str(error)})
+            return await refuse(error.status, str(error))
         except ValueError:
-            await start(400)
-            return await finish({'status': 'error', 'error': 'Bad minutes or after'})
+            return await refuse(400, 'Bad minutes or after')
         spec, connection, started = wait['spec'], wait['connection'], wait.get('seen')
         if wait['kind'] == 'subscription':
             spec = {**spec, 'after': {**spec['after'],
@@ -767,11 +783,14 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
         actually parsed (first connection: none). list_waits shows each subscription's recent connections
         and how they ended. A new connection
         replaces a running one. Rules by rules_id are re-read at every connection, so set_wait_rules
-        applies at once. Survives restarts; lives ttl_hours (1–168), cancel with cancel_subscription.
+        applies at once. Survives restarts. ttl_hours (1–168) starts again at every connection, so a
+        subscription in use does not expire and an abandoned one does; cancel with cancel_subscription.
         alert_after_minutes (0 = off, 5–1440): if no client has been connected for that long, a
         watchdog on the VPS sends an alert to the people configured for this instance (and a note when
-        it is back) — so a dead watcher computer is noticed. replace_key names it in the alert.
-        Keep the URL private: it lets anyone who has it read those chats until it expires."""
+        it is back) — so a dead watcher computer is noticed. It also alerts when the
+        subscription expires. replace_key names it in the alert.
+        Keep the URL private: anyone who has it can read those chats until it is cancelled or expires
+        unused; if it leaks, cancel it."""
         if not chat_ids:
             raise ValueError('chat_ids is required')
         spec, chats = await make_spec(0, '', chat_ids, 0, after, 0, 0, include_outgoing, rules, rules_id)
@@ -781,7 +800,8 @@ def register_reply_wait_tools(mcp, telegram, checked_entity, record, topic_of, r
                 'connect_command': f"curl -sS --max-time 3100 '{url}?minutes=50'",
                 'how_to': ('Run connect_command in a loop from a watcher script: on status message wake the '
                            'agent with the JSON, on timeout reconnect at once, on a connection error retry '
-                           'after a few seconds. A 404 means the subscription is gone: create a new one.')}
+                           'after a few seconds. "code": 404 or 410 in the body (also the HTTP status) means the '
+                           'subscription is gone: stop the loop and create a new one.')}
 
     @mcp.tool(annotations=read)
     async def list_waits() -> dict:

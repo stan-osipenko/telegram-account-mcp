@@ -49,6 +49,45 @@ class WatchdogTests(unittest.TestCase):
                               'b': sub(deadline=NOW - 1, seen=0)}, state)
         self.assertEqual((out, state), ([], {'Boris_VPS_tg:old': NOW - 99}))
 
+    def test_expired_or_lost_is_reported_once_but_not_a_cancelled_or_replaced_one(self):
+        def after(subs, now=NOW, **facts):
+            state, known = {}, {}
+            watchdog.check(INST, state, NOW, lambda path: {'a': sub(ttl=604800, **facts)}, known)
+            self.assertEqual(list(known), ['Boris_VPS_tg:a'])
+            first = watchdog.check(INST, state, now, lambda path: subs, known)
+            self.assertEqual(watchdog.check(INST, state, now + 120, lambda path: subs, known), [])
+            return [text for _, text in first]
+        old = sub(deadline=NOW + 100, ttl=604800)
+        for subs in ({}, {'a': old}):                                       # removed, or not removed yet
+            text, = after(subs, NOW + 200, deadline=NOW + 100)
+            self.assertIn('«mvd-sub» (Boris_VPS_tg) истекла', text)
+        text, = after({})
+        self.assertIn('пропала', text)
+        self.assertEqual(after({'a': {'kind': 'ended', 'reason': 'cancelled', 'at': NOW}}), [])
+        self.assertEqual(after({'b': sub(seen=NOW + 100, deadline=NOW + 604800)}, NOW + 200, deadline=NOW + 100), [])
+
+    def test_unreadable_file_is_not_a_lost_subscription(self):
+        known = {}
+        watchdog.check(INST, {}, NOW, lambda path: {'a': sub()}, known)
+
+        def broken(path):
+            raise ValueError
+        self.assertEqual(watchdog.check(INST, {}, NOW, broken, known), [])
+        self.assertEqual(len(known), 1)
+
+    def test_warning_a_day_before_an_unused_subscription_expires(self):
+        state, known = {'Boris_VPS_tg:a': NOW - 9999}, {}
+        def run(**facts):
+            subs = {'a': sub(ttl=604800, **facts)}
+            return [text for _, text in watchdog.check(INST, state, NOW, lambda path: subs, known)]
+        self.assertEqual(run(deadline=NOW + 90000), [])
+        text, = run(deadline=NOW + 80000)
+        self.assertIn('истечёт', text)
+        self.assertEqual(run(deadline=NOW + 80000), [])
+        live = {'connected': True, 'connected_until': NOW + 3000}
+        self.assertIn('снова слушается', run(deadline=NOW + 80000, **live)[0])      # and no warning
+        self.assertEqual(run(deadline=NOW + 80000, **live), [])
+
     def test_chat_target_waits_for_the_connector_and_people_get_it_once(self):
         chat, people, posted = {'chat_id': -5, 'topic_id': 12}, [], []
         down = lambda target, text, created: False

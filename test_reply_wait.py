@@ -455,6 +455,58 @@ class AppTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(quiet(0), [0, 1800])
             self.assertEqual(quiet(900), [900, 2700])
 
+    async def test_subscription_in_use_is_renewed_and_an_unused_one_expires(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, day = Path(tmp) / 'subs.json', 86400
+            clock, world, ctx = make()
+            store = WaitStore(BASE, clock, path)
+            sub_id, url, _ = store.subscribe(spec({1: 0}), 168)
+            del store.waits[sub_id]['ttl']                     # saved by an older version
+            for _ in range(3):
+                clock.now += 6 * day
+                app = create_wait_app(store, ctx)
+                status, payload, _ = await self.call(app, url[len(BASE):], b'minutes=1')
+                self.assertEqual((status, payload['status']), (200, 'timeout'))
+                self.assertEqual(store.waits[sub_id]['deadline'], clock() + 7 * day)     # from its end
+            store.claim(sub_id, url.rsplit('/', 1)[1])
+            clock.now += 3600
+            store = WaitStore(BASE, clock, path)               # it was listening until the restart
+            self.assertEqual(store.waits[sub_id]['deadline'], clock() + 7 * day)
+            clock.now += 3600
+            store = WaitStore(BASE, clock, path)               # nobody was
+            self.assertEqual(store.waits[sub_id]['deadline'], clock() + 7 * day - 3600)
+            app = create_wait_app(store, ctx)
+            clock.now += 7 * day - 3600 + 1
+            status, payload, _ = await self.call(app, url[len(BASE):])
+            self.assertEqual((status, payload['code']), (410, 410))
+            clock.now += 60
+            status, payload, _ = await self.call(app, url[len(BASE):])
+            self.assertEqual((status, payload['code']), (404, 404))
+            self.assertEqual(json.loads(path.read_text()), {})
+
+    async def test_short_subscription_survives_a_connection_as_long_as_its_life(self):
+        clock, world, ctx = make()
+        store = WaitStore(BASE, clock)
+        _, url, _ = store.subscribe(spec({1: 0}), 1)
+        app = create_wait_app(store, ctx)
+        for _ in range(3):
+            status, _, _ = await self.call(app, url[len(BASE):], b'minutes=360')
+            self.assertEqual(status, 200)
+
+    def test_cancelled_and_replaced_subscriptions_leave_a_mark_for_a_day(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, clock = Path(tmp) / 'subs.json', Clock()
+            store = WaitStore(BASE, clock, path)
+            first, _, _ = store.subscribe(spec({1: 0}), 24, 'mvd', 15)
+            second, _, _ = store.subscribe(spec({1: 0}), 24, 'mvd', 15)
+            WaitStore(BASE, clock, path).cancel(second)
+            saved = json.loads(path.read_text())
+            self.assertEqual({k: (v['kind'], v['reason']) for k, v in saved.items()},
+                             {first: ('ended', 'replaced'), second: ('ended', 'cancelled')})
+            clock.now += 86401
+            store = WaitStore(BASE, clock, path)
+            self.assertEqual((store.listing(), store.ended), ([], {}))
+
     async def test_saved_rules_apply(self):
         with tempfile.TemporaryDirectory() as tmp:
             clock, world, ctx = make(rules_dir=tmp)

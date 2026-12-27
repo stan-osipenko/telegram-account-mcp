@@ -4,7 +4,9 @@
 An agent's local watcher keeps reconnecting to its subscription URL (begin_subscription). If the
 watcher's computer dies, the agent cannot notice; the server can. Subscriptions created with
 alert_after_minutes are checked here: no client connected for that long → one alert from a bot to the
-people configured for that instance, and one note when a client is back.
+people configured for that instance, and one note when a client is back. Every connection renews a
+subscription; one left unused is reported a day before it expires and when it is gone (expired or lost,
+but not when it was cancelled or replaced: the server leaves a mark {"kind": "ended"} for that).
 
 Run every 2 minutes (cron, as a user that can read the instances' private folders):
     subscription_watchdog.py /path/to/sub-watchdog.json
@@ -18,7 +20,7 @@ by a connector instance on this host, from that instance's account:
     {"chat_id": -100123, "expected_chat": "Agents", "topic_id": 12,
      "service": "/path/to/instance", "signature": "VPS check"}
 If that connector is down, the message waits in the state file and is retried for a day.
-State (what was already reported) is kept next to the config. Standard library only.
+State (what was already reported, which subscriptions exist) is kept next to the config. Standard library only.
 """
 import datetime as dt
 import hashlib
@@ -33,6 +35,7 @@ import urllib.request
 
 RETRY_SECONDS = 86400       # how long an undelivered chat message is retried
 SLACK_SECONDS = 120          # a connection may outlive its planned end by this much
+WARN_SECONDS = 86400         # an unused subscription is reported this long before it expires
 MOSCOW = dt.timezone(dt.timedelta(hours=3))
 
 
@@ -54,21 +57,30 @@ def clock(ts):
     return dt.datetime.fromtimestamp(ts, MOSCOW).strftime('%d.%m %H:%M')
 
 
-def check(instances, state, now, load):
-    """[(recipients, text)] to send; updates state {key: alerted_at}."""
-    out = []
+def check(instances, state, now, load, known=None):
+    """[(recipients, text)] to send; updates state {key: alerted_at} and known {key: last seen facts}."""
+    out, known = [], {} if known is None else known
     for inst in instances:
+        prefix = inst['name'] + ':'
         try:
             subs = load(inst['subscriptions'])
-        except (OSError, ValueError):
+        except FileNotFoundError:
             subs = {}
+        except (OSError, ValueError) as error:       # unreadable is not "gone": look again next time
+            print(f"{inst['name']}: {type(error).__name__}", file=sys.stderr)
+            continue
+        ended = {prefix + i for i, s in subs.items() if s.get('kind') == 'ended'}
+        live = {}
         for sub_id, sub in subs.items():
-            limit = (sub.get('alert_after_minutes') or 0) * 60
-            key = f"{inst['name']}:{sub_id}"
-            if not limit or sub.get('deadline', 0) < now:
-                state.pop(key, None)
+            key, quiet = prefix + sub_id, silence(sub, now)
+            if key in ended or (sub.get('deadline', 0) < now and quiet):
                 continue
-            quiet = silence(sub, now)
+            live[key] = sub
+            limit = (sub.get('alert_after_minutes') or 0) * 60
+            if not limit:
+                state.pop(key, None)
+                known.pop(key, None)
+                continue
             name = f"«{label(sub_id, sub)}» ({inst['name']})"
             if quiet >= limit and key not in state:
                 state[key] = now
@@ -78,8 +90,27 @@ def check(instances, state, now, load):
             elif quiet == 0 and key in state:
                 down = int((now - state.pop(key)) // 60)
                 out.append((inst['notify'], f'✅ Подписка {name} снова слушается (тревога была {down} мин назад).'))
-    for key in [k for k in state if not any(k.startswith(i['name'] + ':') for i in instances)]:
-        del state[key]
+            ttl = sub.get('ttl') or sub['deadline'] - sub.get('created', now)
+            soon = quiet > 0 and sub['deadline'] - now < min(WARN_SECONDS, ttl / 4)
+            if soon and not known.get(key, {}).get('warned'):
+                out.append((inst['notify'],
+                            f"⚠️ Подписка {name} истечёт {clock(sub['deadline'])} МСК: к ней никто не подключается. "
+                            'Если она нужна, запустите сторож агента: подключение продлит срок.'))
+            known[key] = {'name': name, 'replace_key': sub.get('replace_key'), 'deadline': sub['deadline'],
+                          'warned': soon}
+        names = {s.get('replace_key') for s in live.values()} - {None, ''}
+        for key in [k for k in known if k.startswith(prefix) and k not in live]:
+            gone = known.pop(key)
+            state.pop(key, None)
+            if key in ended or gone['replace_key'] in names:       # cancelled or replaced on purpose
+                continue
+            why = (f"истекла {clock(gone['deadline'])} МСК" if gone['deadline'] < now else
+                   'пропала с сервера, хотя её не отменяли')
+            out.append((inst['notify'], f"⚠️ Подписка {gone['name']} {why}. Сообщения по ней больше не приходят: "
+                                        'агенту нужно создать новую и перезапустить сторож.'))
+    for kept in (state, known):
+        for key in [k for k in kept if not any(k.startswith(i['name'] + ':') for i in instances)]:
+            del kept[key]
     return out
 
 
@@ -137,14 +168,16 @@ def main(config_path):
     config = json.loads(config_path.read_text())
     state_path = config_path.with_name(config_path.stem + '-state.json')
     state = json.loads(state_path.read_text()) if state_path.exists() else {}
-    pending = state.pop('_pending', [])
+    pending, known = state.pop('_pending', []), state.pop('_known', {})
     now = time.time()
-    messages = check(config['instances'], state, now, lambda p: json.loads(Path(p).read_text()))
+    messages = check(config['instances'], state, now, lambda p: json.loads(Path(p).read_text()), known)
     if messages or pending:
         token = bot_token(config['bot_env'])
         left = deliver(messages, pending, now, lambda who, text: send(token, who, text), send_to_chat)
         if left:
             state['_pending'] = left
+    if known:
+        state['_known'] = known
     state_path.write_text(json.dumps(state))
 
 

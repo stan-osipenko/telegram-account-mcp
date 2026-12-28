@@ -23,6 +23,8 @@ whom to write, what to say and when still come only from the owner.
   - Reminder: do not resend the whole list. Reply to the original message of each question that is still open.
   - Match each answer by its `reply_to_id`, and reply to that answer.
   - A chat's required signature goes in every top-level message. (Owner's rule since 2026-12-16, asked for by a colleague who answers these questions.)
+- **Scheduled messages: an uneven minute.** Set `schedule_at` to 09:01, not 09:00. Telegram itself sends them, and at round times (:00, :30) it is usually 1–5.5 minutes late; at an uneven minute about a second (measured in December 2026).
+  - Overdue means 10 minutes late. Before that, do not delete it or send the text by hand. Then read the chat: if the message is there, do nothing. If it is not and it is still in scheduled history, delete the scheduled one, read the chat once more, and only then send by hand, so the person never gets it twice.
 - **Reactions instead of empty replies.** When the owner only wants to acknowledge ("ok", "seen", "thanks"), use `set_reaction` instead of a text message. Custom (Premium) reactions: pass `custom_emoji_id` as a string, since these ids are longer than a JSON number holds exactly, and add `fallback_emoji` (e.g. `✍`) so the reaction still lands where Telegram refuses the custom one.
 - **Classic markdown syntax** (`parse_mode='markdown'`, captions too): bold is `**text**`, italic is `__text__`, strikethrough `~~text~~`, code `` `text` ``. Single `*text*` / `_text_` are not Telegram markdown; the connector converts them since 1.17.3, but write the double form.
 - **Links as text with a label** in rich messages (`[site name](https://...)`), not bare long URLs, unless the chat is plain.

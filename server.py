@@ -599,6 +599,9 @@ async def send_message(chat_id: int, expected_chat: str, text: str, request_id: 
     One question per message: several questions to a person are several send_message calls, not a list.
     Optional schedule_at is ISO 8601 WITH timezone, 30 seconds–365 days ahead. It schedules one
     Telegram message, not assistant tasks. Scheduled IDs belong to scheduled history, not normal history.
+    Use an uneven minute (09:01, not 09:00): Telegram sends round times up to 5-6 minutes late. Overdue
+    means 10 minutes late, not less. Then read the chat: if it is there, do nothing; if not, delete the
+    scheduled message, read the chat once more, and only then send by hand.
     Optional topic_id (from list_topics; 1 = General) posts into that forum topic; a
     reply_to_message_id must then be in the same topic. The topic is read back and verified.
     parse_mode: 'plain' (default), 'markdown' (**bold**, __italic__; single *x* / _x_ are
@@ -732,7 +735,8 @@ async def send_rich_message(chat_id: int, expected_chat: str, request_id: str, b
       {"type":"code","text":"…","language":"python"} · {"type":"divider"} · {"type":"markdown","text":"…"}
     Text fields accept inline Markdown: **bold**, _italic_, ~~strike~~, `code`, [link](url).
     Equivalent to send_message(parse_mode='rich_markdown'). fallback_plain=true sends the Markdown
-    source as plain text if Telegram refuses the rich format. silent=true sends without sound."""
+    source as plain text if Telegram refuses the rich format. silent=true sends without sound.
+    schedule_at: as in send_message (an uneven minute; overdue only after 10 minutes)."""
     markdown = blocks_to_markdown(blocks)
     result = await send_message(chat_id, expected_chat, markdown, request_id,
                                 reply_to_message_id=reply_to_message_id, schedule_at=schedule_at,

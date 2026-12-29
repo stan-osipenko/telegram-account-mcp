@@ -66,7 +66,7 @@ def format_hit(hit: dict, m: dict, chat_id: int, chat: dict, topic_id: int, rate
     lines = [f"🔔 {hit['rule']}" + (f"  {hit['label']}" if hit['label'] else ''),
              f"{who} · {chat['name']}/{chat['topics'].get(str(topic_id), topic_id)} · {when} МСК",
              f"#предлагаю {hit['offer'][:300]}", f"#ищу {hit['want'][:200]}"]
-    if hit['rule'] == 'Крипта Гугл' and rate:
+    if hit['rule'] == 'Крипта' and rate:
         lines.append(f"Вастрик {rate['vastrik']:g} ₽, Гугл {rate['google']:g} ₽")
     lines.append(f"➡️ {link}")
     return '\n'.join(lines)

@@ -20,7 +20,7 @@
   "city": {"any": ["нови[ -]?сад", "novi ?sad", "белград", "beograd", "belgrade"]},
   "city_case": {"case": true, "any": ["\\bНС\\b", "\\bБГ\\b"]},
   "crypto": {"any": ["usdt", "юсдт", "тезер", "tether", "usdc", "\\bdai\\b", "\\bbtc\\b", "биток", "биткоин", "\\beth\\b", "эфир",
-    "\\bton\\b", "\\bsol\\b", "trc-?20", "erc-?20", "bep-?20", "bybit", "байбит", "binance", "бинанс", "\\bokx\\b", "крипт", "стейбл"]},
+    "\\bton\\b", "\\bsol\\b", "stablecoin", "\\bxmr\\b", "монеро", "monero", "\\btrx\\b", "\\bltc\\b", "лайткоин", "\\bbnb\\b", "битк", "bitcoin", "ethereum", "trc-?20", "erc-?20", "bep-?20", "bybit", "байбит", "binance", "бинанс", "\\bokx\\b", "крипт", "стейбл"]},
   "google": {"any": ["гугл", "google"]},
   "vastrik": {"any": ["вастрик", "vas3k", "vastrik"]}
 }

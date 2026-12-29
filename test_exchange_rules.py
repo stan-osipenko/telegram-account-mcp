@@ -31,8 +31,13 @@ class RulesTest(unittest.TestCase):
     def test_crypto_rate_not_given(self):
         self.assertEqual(hit('#предлагаю 1390 USDT eth\n#ищу рубли СБП, сбербанк')['label'], 'курс не указан')
 
-    def test_vastrik_rate_skipped(self):
-        self.assertIsNone(hit('#ищу рубли по сбп\n#предлагаю 1000 usdt bybit\nВастрик курс'))
+    def test_vastrik_rate_is_reported(self):
+        self.assertEqual(hit('#ищу рубли по сбп\n#предлагаю 1000 usdt bybit\nВастрик курс')['label'], 'Вастрик курс')
+
+    def test_any_crypto(self):
+        for coin in ('0.5 ETH', 'эфир', 'битки', '0.01 BTC', 'XMR', 'stablecoins', 'usdc', 'TRX'):
+            self.assertEqual(hit(f'#предлагаю {coin}\n#ищу рубли сбп')['rule'], 'Крипта', coin)
+            self.assertIsNone(hit(f'#ищу {coin}\n#предлагаю рубли сбп'), coin)
 
     def test_georgia_skipped(self):
         self.assertIsNone(hit('#ищу рубли\n#предлагаю USD, EUR на Bank of Georgia'))
@@ -43,7 +48,7 @@ class RulesTest(unittest.TestCase):
 
     def test_crypto_explicit_rate(self):
         self.assertIn('-2.55', hit('#предлагаю 500 USDT\n#ищу рубли сбп по 85')['label'])
-        self.assertIsNone(hit('#предлагаю 500 USDT\n#ищу рубли сбп по 90'))
+        self.assertIn('+2.45', hit('#предлагаю 500 USDT\n#ищу рубли сбп по 90')['label'])
 
     def test_wrong_direction(self):
         self.assertIsNone(hit('#ищу 5000 USDT\n#предлагаю RUB(Тбанк)\nГугл курс'))

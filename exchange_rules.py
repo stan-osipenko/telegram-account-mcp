@@ -100,23 +100,21 @@ def evaluate(text: str, entities: list[dict], rules: dict, vastrik: float | None
         return _hit('Динары/кэш', '', want, offer)
     if R['cash'].search(offer) and R['eur'].search(offer) and (R['city'].search(text) or R['city_case'].search(text)):
         return _hit('Динары/кэш', 'наличные евро', want, offer)
-    # 3. Crypto for rubles at the Google rate
+    # 3. Any crypto for rubles, at any rate; the label shows how good the rate is
     if R['crypto'].search(offer):
         google, vas = R['google'].search(text), R['vastrik'].search(text)
         if google and vas:
-            return _hit('Крипта Гугл', 'гугл или вастрик', want, offer)
+            return _hit('Крипта', 'гугл или вастрик', want, offer)
         if vas:
-            return None
+            return _hit('Крипта', 'Вастрик курс', want, offer)
         if google:
-            return _hit('Крипта Гугл', '🔥 ГУГЛ', want, offer)
+            return _hit('Крипта', '🔥 ГУГЛ', want, offer)
         numbers = rate_numbers(text)
         if numbers:
             rate = min(numbers)
-            if vastrik and rate >= vastrik:
-                return None
             diff = f' ({rate - vastrik:+.2f} ₽ к Вастрику)' if vastrik else ''
-            return _hit('Крипта Гугл', f'курс {rate:g} ₽{diff}', want, offer)
-        return _hit('Крипта Гугл', 'курс не указан', want, offer)
+            return _hit('Крипта', f'курс {rate:g} ₽{diff}', want, offer)
+        return _hit('Крипта', 'курс не указан', want, offer)
     return None
 
 

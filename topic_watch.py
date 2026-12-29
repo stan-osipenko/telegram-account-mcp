@@ -4,7 +4,8 @@ Runs inside the connector process on the same Telethon session (no second login)
 when private/topic-watch.json exists, so other instances are untouched. Telegram updates arrive
 as NewMessage / MessageEdited events within seconds; a light history poll every POLL seconds is
 the safety net. Notifications go through the Bot API (messages from the own account give no push).
-Nothing is ever sent to the watched chats.
+Nothing is ever sent to the watched chats. With "auto_dm" the author of a new crypto announcement
+gets one private message from the owner's account (off by default).
 
 private/topic-watch.json:
 {
@@ -13,6 +14,8 @@ private/topic-watch.json:
   "control_file": "/path/to/topic-watch-control.jsonl",  # {"cmd": "status|pause|resume|test|backfill", "arg": "24h"} lines
   "heartbeat_url": "http://127.0.0.1:18797/hb/name/secret",   # optional dead-man's switch
   "rate_url": "https://kurs.vas3k.club",            # optional: reference USDT rate page
+  "auto_dm": {"google": "Hi! {link}", "rate": "...", "none": "...",   # optional: text by the kind of rate
+              "per_day": 3, "per_person_days": 7, "max_age_min": 15, "quiet": [23, 7]},
   "chats": {"-100123": {"name": "Chat", "topics": {"10": "Topic"}}}
 }
 Logs carry ids and rule names only, never message text.
@@ -34,12 +37,14 @@ from telethon import events
 import exchange_rules as er
 from rich import message_text
 from topics import message_topic_id
+from unread_mark import flag_unread
 
 log = logging.getLogger('topic_watch')
 MSK = timezone(timedelta(hours=3))
 CONFIG_NAME = 'topic-watch.json'
 POLL, TICK, RATE_EVERY, HEARTBEAT_EVERY = 30, 3, 3600, 300
 BACKFILL_CAP = 25
+DM_DEFAULTS = {'per_day': 3, 'per_person_days': 7, 'max_age_min': 15, 'quiet': [23, 7]}
 
 
 def enabled(private: Path) -> bool:
@@ -55,6 +60,15 @@ def normalize(msg) -> dict:
             'entities': [{'type': type(e).__name__, 'offset': e.offset, 'length': e.length} for e in (msg.entities or [])]}
 
 
+def message_link(chat_id: int, topic_id: int, msg_id: int) -> str:
+    return f"https://t.me/c/{str(chat_id).removeprefix('-100')}/{topic_id}/{msg_id}"
+
+
+def quiet_now(quiet: list[int], hour: int) -> bool:
+    start, end = quiet
+    return start <= hour or hour < end if start > end else start <= hour < end
+
+
 def format_hit(hit: dict, m: dict, chat_id: int, chat: dict, topic_id: int, rate: dict | None) -> str:
     who = m['name'] + (f" (@{m['username']})" if m['username'] else '')
     when = ''
@@ -62,7 +76,7 @@ def format_hit(hit: dict, m: dict, chat_id: int, chat: dict, topic_id: int, rate
         local = m['date'].astimezone(MSK)
         same_day = local.date() == datetime.now(MSK).date()
         when = local.strftime('%H:%M' if same_day else '%d.%m %H:%M')
-    link = f"https://t.me/c/{str(chat_id).removeprefix('-100')}/{topic_id}/{m['id']}"
+    link = message_link(chat_id, topic_id, m['id'])
     lines = [f"🔔 {hit['rule']}" + (f"  {hit['label']}" if hit['label'] else ''),
              f"{who} · {chat['name']}/{chat['topics'].get(str(topic_id), topic_id)} · {when} МСК",
              f"#предлагаю {hit['offer'][:300]}", f"#ищу {hit['want'][:200]}"]
@@ -81,7 +95,10 @@ class Watcher:
         self.db = sqlite3.connect(private / 'topic-watch.sqlite3')
         self.db.executescript('create table if not exists seen(chat integer, msg integer, sent real, rule text, '
                               'note text, primary key(chat, msg));'
-                              'create table if not exists meta(k text primary key, v text);')
+                              'create table if not exists meta(k text primary key, v text);'
+                              'create table if not exists dm(user integer, chat integer, msg integer, sent real, '
+                              'primary key(chat, msg));')
+        self.dm_queue = []
         self.rate, self.started = None, time.time()
         self.token = self._token()
 
@@ -119,7 +136,7 @@ class Watcher:
         return False
 
     # ---- matching
-    async def consider(self, chat_id: int, msg, force=False) -> bool:
+    async def consider(self, chat_id: int, msg, force=False, dm=True) -> bool:
         chat = self.chats.get(chat_id)
         topic = message_topic_id(msg, forum=True)
         if not chat or str(topic) not in chat['topics'] or msg.sender_id == self.cfg['owner_id']:
@@ -138,7 +155,63 @@ class Watcher:
         log.info('match chat=%s msg=%s rule=%s paused=%s', chat_id, m['id'], hit['rule'], paused)
         if not paused:
             await self.push(text)
+            if dm and self.cfg.get('auto_dm', {}).get(hit['kind']):
+                self.dm_queue.append((chat_id, topic, m['id'], m['name']))
         return True
+
+    # ---- private messages from the owner's account
+    def dm_option(self, key):
+        return self.cfg['auto_dm'].get(key, DM_DEFAULTS[key])
+
+    async def dm_refusal(self, client, msg) -> str | None:
+        """Why the author must not be written to now, or None."""
+        user, now = msg.sender_id, time.time()
+        if (datetime.now(timezone.utc) - msg.date).total_seconds() > self.dm_option('max_age_min') * 60:
+            return 'объявление уже не свежее'
+        if quiet_now(self.dm_option('quiet'), datetime.now(MSK).hour):
+            return 'ночь'
+        if not user or user <= 0 or getattr(msg.sender, 'bot', False):
+            return 'автор не человек'
+        if self.db.execute('select 1 from dm where user=? and sent>?',
+                           (user, now - self.dm_option('per_person_days') * 86400)).fetchone():
+            return 'этому человеку уже писал'
+        recent = self.db.execute('select user, sent from dm where sent>?', (now - 86400,)).fetchall()
+        if len(recent) >= self.dm_option('per_day'):
+            return 'дневной предел сообщений'
+        for other, sent in recent:     # somebody has answered: the owner is negotiating already
+            last = await client.get_messages(other, limit=5)
+            if any(not m.out and m.date.timestamp() > sent for m in last):
+                return 'на прошлое предложение уже ответили'
+        return None
+
+    async def send_dms(self):
+        """Runs from the main loop, not from consider(): poll() already holds the connection lock."""
+        while self.dm_queue:
+            chat_id, topic, msg_id, name = self.dm_queue.pop(0)
+            try:
+                async with self.telegram() as client:
+                    msg = await client.get_messages(chat_id, ids=msg_id)      # deleted or closed meanwhile?
+                    hit = msg and er.evaluate(message_text(msg), normalize(msg)['entities'], self.rules,
+                                              self.rate and self.rate['vastrik'])
+                    template = hit and self.cfg['auto_dm'].get(hit['kind'])
+                    if self.meta('paused', False):
+                        refusal = 'сторож на паузе'
+                    else:
+                        refusal = await self.dm_refusal(client, msg) if template else 'объявление закрыто или изменено'
+                    if not refusal:
+                        text = template.replace('{link}', message_link(chat_id, topic, msg_id))
+                        peer = await msg.get_input_sender()
+                        # recorded first: a crash must not lead to a second message
+                        self.db.execute('insert into dm values(?,?,?,?)', (msg.sender_id, chat_id, msg_id, time.time()))
+                        self.db.commit()
+                        await client.send_message(peer, text, parse_mode=None, link_preview=False)
+                        await flag_unread(client, peer)
+            except Exception as error:
+                log.warning('dm failed: %s', type(error).__name__)
+                await self.push(f'⚠️ Не смог написать от Вас: {name} ({type(error).__name__}). Проверьте личку, прежде чем писать.')
+                continue
+            log.info('dm chat=%s msg=%s sent=%s', chat_id, msg_id, not refusal)
+            await self.push(f'🤫 {name}: сам не написал, {refusal}.' if refusal else f'✉️ Написал от Вас: {name}\n\n{text}')
 
     async def on_event(self, event):
         try:
@@ -186,7 +259,7 @@ class Watcher:
                 for msg in reversed(messages):
                     if found >= BACKFILL_CAP:
                         return found
-                    if await self.consider(chat_id, msg):
+                    if await self.consider(chat_id, msg, dm=False):
                         found += 1
         return found
 
@@ -260,6 +333,7 @@ class Watcher:
                 await self.control()
             except Exception as error:
                 log.warning('control failed: %s', type(error).__name__)
+            await self.send_dms()
             await asyncio.sleep(TICK)
 
 

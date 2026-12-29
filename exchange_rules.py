@@ -76,7 +76,7 @@ def rate_numbers(text: str) -> list[float]:
 
 
 def evaluate(text: str, entities: list[dict], rules: dict, vastrik: float | None = None) -> dict | None:
-    """Match an announcement. Returns {'rule', 'label', 'want', 'offer'} or None."""
+    """Match an announcement. Returns {'rule', 'label', 'want', 'offer', 'kind'} or None."""
     if not text or not TAG.search(text) or struck(text, entities):
         return None
     if rules['closed'].search(text):
@@ -100,23 +100,24 @@ def evaluate(text: str, entities: list[dict], rules: dict, vastrik: float | None
         return _hit('Динары/кэш', '', want, offer)
     if R['cash'].search(offer) and R['eur'].search(offer) and (R['city'].search(text) or R['city_case'].search(text)):
         return _hit('Динары/кэш', 'наличные евро', want, offer)
-    # 3. Any crypto for rubles, at any rate; the label shows how good the rate is
+    # 3. Any crypto for rubles, unless the author wants the Vastrik (market) rate or a worse one.
+    # 'kind' says how the rate is given: google, rate (a number) or none.
     if R['crypto'].search(offer):
         google, vas = R['google'].search(text), R['vastrik'].search(text)
-        if google and vas:
-            return _hit('Крипта', 'гугл или вастрик', want, offer)
-        if vas:
-            return _hit('Крипта', 'Вастрик курс', want, offer)
+        if vas and not google:
+            return None
         if google:
-            return _hit('Крипта', '🔥 ГУГЛ', want, offer)
+            return _hit('Крипта', 'гугл или вастрик' if vas else '🔥 ГУГЛ', want, offer, 'google')
         numbers = rate_numbers(text)
         if numbers:
             rate = min(numbers)
+            if vastrik and rate >= vastrik:
+                return None
             diff = f' ({rate - vastrik:+.2f} ₽ к Вастрику)' if vastrik else ''
-            return _hit('Крипта', f'курс {rate:g} ₽{diff}', want, offer)
-        return _hit('Крипта', 'курс не указан', want, offer)
+            return _hit('Крипта', f'курс {rate:g} ₽{diff}', want, offer, 'rate' if vastrik else '')
+        return _hit('Крипта', 'курс не указан', want, offer, 'none')
     return None
 
 
-def _hit(rule, label, want, offer):
-    return {'rule': rule, 'label': label, 'want': ' '.join(want.split()), 'offer': ' '.join(offer.split())}
+def _hit(rule, label, want, offer, kind=''):
+    return {'rule': rule, 'label': label, 'want': ' '.join(want.split()), 'offer': ' '.join(offer.split()), 'kind': kind}

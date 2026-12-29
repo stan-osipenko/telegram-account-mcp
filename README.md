@@ -182,7 +182,9 @@ announcements with `#ищу` / `#предлагаю`. It runs inside the connect
 listens to `NewMessage` / `MessageEdited` events (seconds) with a 30-second history poll as a safety net,
 matches announcements with `exchange_rules.py` (keywords in `exchange_rules.json`, overridable in
 `private/exchange-rules.json`) and pushes matches to the owner through a Telegram bot. It never writes
-to the watched chats. Struck-through or "поменялись" announcements are treated as closed.
+to the watched chats. With `auto_dm` in the config (off by default) it sends the author of a fresh crypto
+announcement one private message from the owner's account: once per person, with a daily limit, quiet hours
+and a stop as soon as somebody answers. Struck-through or "поменялись" announcements are treated as closed.
 
 Enable it per instance with `private/topic-watch.json` (format in the module docstring). Without that file
 the connector behaves exactly as before (updates are not even received). Control commands
